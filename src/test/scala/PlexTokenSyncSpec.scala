@@ -39,7 +39,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
       sonarrRootFolder = "/root/",
       sonarrBypassIgnored = false,
       sonarrSeasonMonitoring = "all",
-      sonarrLanguageProfileId = 1,
+      sonarrLanguageProfileId = None,
       sonarrTagIds = Set(1)
     ),
     RadarrConfiguration(
@@ -168,6 +168,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
                        |  "tmdbId" : 1151534,
                        |  "qualityProfileId" : 1,
                        |  "rootFolderPath" : "/root/",
+                       |  "monitored" : true,
                        |  "addOptions" : {
                        |    "searchForMovie" : true
                        |  },
@@ -181,6 +182,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
         |  "tmdbId" : 1151534,
         |  "qualityProfileId" : 1,
         |  "rootFolderPath" : "/root/",
+        |  "monitored" : true,
         |  "addOptions" : {
         |    "searchForMovie" : true
         |  },
@@ -194,6 +196,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
         |  "tmdbId" : 1151534,
         |  "qualityProfileId" : 1,
         |  "rootFolderPath" : "/root/",
+        |  "monitored" : true,
         |  "addOptions" : {
         |    "searchForMovie" : true
         |  },

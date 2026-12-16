@@ -19,9 +19,11 @@ trait SonarrUtils extends SonarrConversions {
   )(apiKey: String, baseUrl: Uri, bypass: Boolean): EitherT[IO, Throwable, Set[Item]] = {
     val get = ArrClient.get[List[SonarrSeries]](client, "Sonarr")(baseUrl, apiKey, _)
     for {
-      shows      <- get("series")
-      exclusions <- if (bypass) EitherT.pure[IO, Throwable](List.empty[SonarrSeries]) else get("importlistexclusion")
-    } yield (shows ++ exclusions).map(toItem).toSet
+      shows <- get("series")
+      exclusions <-
+        if (bypass) EitherT.pure[IO, Throwable](List.empty[SonarrExclusion])
+        else ArrClient.get[List[SonarrExclusion]](client, "Sonarr")(baseUrl, apiKey, "importlistexclusion")
+    } yield (shows.map(toItem) ++ exclusions.map(toItem)).toSet
   }
 
   /** Returns true if Sonarr accepted the series. */

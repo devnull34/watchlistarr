@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Sonarr v4+ / Radarr v5-v7+ compatibility
+- **Sonarr v4 language profiles.** The `/api/v3/languageprofile` lookup is no longer fatal: a 404, an empty list or an
+  undecodable body now yields `None` with an info log instead of "Unable to connect to Sonarr" or a warning on every
+  startup. `SonarrConfiguration.sonarrLanguageProfileId` is now `Option[Int]`, and `languageProfileId` is omitted from
+  the `POST /api/v3/series` payload when absent (still sent for Sonarr v3).
+- `POST /api/v3/series` now sends `seasonFolder: true` (alongside `monitored: true`); `POST /api/v3/movie` now sends
+  `monitored: true` explicitly (both fields were omitted before, and the *arr APIs default omitted booleans to
+  `false`, i.e. unmonitored movies / no season folders).
+- Exclusion decoders tolerate null titles (Sonarr `importlistexclusion.title`, Radarr `exclusions.movieTitle`), so a
+  single bad entry no longer fails the whole sync.
+- Verified DELETE query params (`deleteFiles`, `addImportListExclusion` / `addImportExclusion`) against Sonarr v4 and
+  Radarr v5-v7; added tests for v4 language-profile 404/empty, POST payloads, DELETE params and null-title exclusions.
+
 ### Memory leak fixes
 - **One HTTP client for the app lifetime.** `HttpClient` previously ran `EmberClientBuilder...build.use(...)` for every
   request, allocating and tearing down a connection pool, SSLContext and selector per call. A single client is now

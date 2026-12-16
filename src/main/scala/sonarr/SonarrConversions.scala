@@ -9,4 +9,14 @@ private[sonarr] trait SonarrConversions {
     "show",
     series.ended
   )
+
+  def toItem(exclusion: SonarrExclusion): Item = toItem(
+    SonarrSeries(
+      exclusion.title.getOrElse(exclusion.tvdbId.fold(s"Excluded series ${exclusion.id}")(id => s"Excluded series tvdb $id")),
+      None,
+      exclusion.tvdbId,
+      exclusion.id,
+      None
+    )
+  )
 }

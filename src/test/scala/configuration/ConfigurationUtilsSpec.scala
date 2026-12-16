@@ -4,7 +4,8 @@ import cats.effect.IO
 import cats.effect.unsafe.implicits.global
 import http.HttpClient
 import io.circe.Json
-import org.http4s.{Method, Uri}
+import org.http4s.client.UnexpectedStatus
+import org.http4s.{Method, Status, Uri}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -22,7 +23,41 @@ class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory 
     noException should be thrownBy config
     config.radarrConfiguration.radarrApiKey shouldBe "radarr-api-key"
     config.sonarrConfiguration.sonarrApiKey shouldBe "sonarr-api-key"
-    config.sonarrConfiguration.sonarrLanguageProfileId shouldBe 3
+    config.sonarrConfiguration.sonarrLanguageProfileId shouldBe Some(3)
+  }
+
+  it should "not fail on Sonarr v4+ when the languageprofile endpoint returns 404" in {
+
+    val mockConfigReader = createMockConfigReader()
+    val notFound = UnexpectedStatus(
+      Status.NotFound,
+      Method.GET,
+      Uri.unsafeFromString("http://localhost:8989/api/v3/languageprofile")
+    )
+    val mockHttpClient = createMockHttpClient(languageProfileResponse = Left(notFound))
+
+    val config = ConfigurationUtils.create(mockConfigReader, mockHttpClient).unsafeRunSync()
+    config.sonarrConfiguration.sonarrLanguageProfileId shouldBe None
+    config.sonarrConfiguration.sonarrRootFolder shouldBe "/data2"
+  }
+
+  it should "not fail on Sonarr v4+ when the languageprofile endpoint returns an empty list" in {
+
+    val mockConfigReader = createMockConfigReader()
+    val mockHttpClient   = createMockHttpClient(languageProfileResponse = Right(Json.arr()))
+
+    val config = ConfigurationUtils.create(mockConfigReader, mockHttpClient).unsafeRunSync()
+    config.sonarrConfiguration.sonarrLanguageProfileId shouldBe None
+  }
+
+  it should "not fail when the languageprofile endpoint returns an unexpected body" in {
+
+    val mockConfigReader = createMockConfigReader()
+    val mockHttpClient =
+      createMockHttpClient(languageProfileResponse = Right(Json.obj("message" -> Json.fromString("NotFound"))))
+
+    val config = ConfigurationUtils.create(mockConfigReader, mockHttpClient).unsafeRunSync()
+    config.sonarrConfiguration.sonarrLanguageProfileId shouldBe None
   }
 
   it should "fail if missing sonarr API key" in {
@@ -208,7 +243,10 @@ class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory 
     mockConfigReader
   }
 
-  private def createMockHttpClient(): HttpClient = {
+  private def createMockHttpClient(
+      languageProfileResponse: Either[Throwable, Json] =
+        parse(Source.fromResource("sonarr-language-profile.json").getLines().mkString("\n"))
+  ): HttpClient = {
     val mockHttpClient = mock[HttpClient]
     (mockHttpClient.httpRequest _)
       .expects(
@@ -244,7 +282,7 @@ class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory 
         Some("sonarr-api-key"),
         None
       )
-      .returning(IO.pure(parse(Source.fromResource("sonarr-language-profile.json").getLines().mkString("\n"))))
+      .returning(IO.pure(languageProfileResponse))
       .anyNumberOfTimes()
     (mockHttpClient.httpRequest _)
       .expects(

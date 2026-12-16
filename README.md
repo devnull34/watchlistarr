@@ -33,8 +33,8 @@ upon startup of the app, where the logs will list the movies/tv shows that are o
 ### Requirements
 
 * Plex Pass Subscription (Recommended, otherwise see "Plex Pass Alternative" section below)
-* Sonarr v3 or higher
-* Radarr v3 or higher
+* Sonarr v3 or higher (Sonarr v4, including nightly/develop builds, is fully supported)
+* Radarr v3 or higher (Radarr v5, v6 and v7+ are fully supported; all versions use the `/api/v3` endpoints)
 * Friends' Watchlists [Account Visibility](https://app.plex.tv/desktop/#!/settings/account) must be changed to 'Friends
   Only' or 'Friends of Friends'
 * Docker or Java v11 or higher (Recommended

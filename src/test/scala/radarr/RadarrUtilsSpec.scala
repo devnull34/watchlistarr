@@ -83,4 +83,69 @@ class RadarrUtilsSpec extends AnyFlatSpec with Matchers with RadarrUtils with Mo
 
     eitherResult shouldBe Right(Set.empty)
   }
+
+  it should "decode Radarr exclusions with a null movieTitle" in {
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(Method.GET, Uri.unsafeFromString("http://localhost:7878/api/v3/movie"), Some("radarr-api-key"), None)
+      .returning(IO.pure(parse("[]")))
+      .once()
+    (mockClient.httpRequest _)
+      .expects(Method.GET, Uri.unsafeFromString("http://localhost:7878/api/v3/exclusions"), Some("radarr-api-key"), None)
+      .returning(IO.pure(parse("""[{"tmdbId": 99, "movieTitle": null, "movieYear": 0, "id": 7}]""")))
+      .once()
+
+    val result =
+      fetchMovies(mockClient)("radarr-api-key", Uri.unsafeFromString("http://localhost:7878"), false).value
+        .unsafeRunSync()
+
+    result shouldBe Right(Set(Item("Excluded movie tmdb 99", List("tmdb://99", "radarr://7"), "movie", None)))
+  }
+
+  it should "send monitored = true when adding a movie to Radarr v5+" in {
+    val expected = parse("""{
+      "title": "Test Movie",
+      "tmdbId": 99,
+      "qualityProfileId": 3,
+      "rootFolderPath": "/movies",
+      "monitored": true,
+      "minimumAvailability": "released",
+      "tags": [],
+      "addOptions": {"searchForMovie": true}
+    }""").toOption
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(Method.POST, Uri.unsafeFromString("http://localhost:7878/api/v3/movie"), Some("radarr-api-key"), expected)
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    addToRadarr(mockClient)(config)(Item("Test Movie", List("tmdb://99"), "movie", None)).unsafeRunSync() shouldBe true
+  }
+
+  it should "delete a movie using the Radarr v3-v7 query parameters" in {
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(
+        Method.DELETE,
+        Uri.unsafeFromString("http://localhost:7878/api/v3/movie/12?deleteFiles=false&addImportExclusion=false"),
+        Some("radarr-api-key"),
+        None
+      )
+      .returning(IO.pure(Right(io.circe.Json.Null)))
+      .once()
+
+    deleteFromRadarr(mockClient, config, deleteFiles = false)(
+      Item("Test Movie", List("radarr://12"), "movie", None)
+    ).value.unsafeRunSync() shouldBe Right(())
+  }
+
+  private val config = configuration.RadarrConfiguration(
+    radarrBaseUrl = Uri.unsafeFromString("http://localhost:7878"),
+    radarrApiKey = "radarr-api-key",
+    radarrQualityProfileId = 3,
+    radarrAvailability = Some("released"),
+    radarrRootFolder = "/movies",
+    radarrBypassIgnored = false,
+    radarrTagIds = Set.empty
+  )
 }

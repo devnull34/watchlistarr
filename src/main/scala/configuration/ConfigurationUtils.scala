@@ -114,7 +114,7 @@ object ConfigurationUtils {
   private def getSonarrConfig(
       configReader: ConfigurationReader,
       client: HttpClient
-  ): IO[(Uri, String, Int, String, Int, Set[Int])] = {
+  ): IO[(Uri, String, Int, String, Option[Int], Set[Int])] = {
     val apiKey = configReader.getConfigOption(Keys.sonarrApiKey).getOrElse(throwError("Unable to find sonarr API key"))
     val configuredUrl = configReader.getConfigOption(Keys.sonarrBaseUrl)
     val possibleUrls: Seq[String] =
@@ -138,22 +138,34 @@ object ConfigurationUtils {
         case Left(err) =>
           throwError(s"Unable to connect to Sonarr at $url, with error $err")
       }
-      languageProfileId <- toArr(client)(url, apiKey, "languageprofile").map {
-        case Right(res) =>
-          val allLanguageProfiles = res.as[List[LanguageProfile]].getOrElse(List.empty)
-          allLanguageProfiles.headOption.map(_.id).getOrElse {
-            logger.warn("Unable to find a language profile, using 1 as default")
-            1
-          }
-        case Left(err) =>
-          throwError(s"Unable to connect to Sonarr at $url, with error $err")
-      }
+      languageProfileId <- getSonarrLanguageProfileId(client)(url, apiKey)
       tagIds <- configReader
         .getConfigOption(Keys.sonarrTags)
         .map(getTagIdsFromConfig(client, url, apiKey))
         .getOrElse(IO.pure(Set.empty[Int]))
     } yield (url, apiKey, qualityProfileId, rootFolder, languageProfileId, tagIds)
   }
+
+  /** Sonarr v3 requires a `languageProfileId` when adding a series. Sonarr v4+ removed language profiles (languages
+    * moved into custom formats), so `/api/v3/languageprofile` is deprecated: it returns 404, an empty list, or a
+    * placeholder. None of these are fatal: when no profile can be found, `languageProfileId` is omitted from the payload.
+    */
+  private def getSonarrLanguageProfileId(client: HttpClient)(url: Uri, apiKey: String): IO[Option[Int]] =
+    toArr(client)(url, apiKey, "languageprofile").map {
+      case Right(res) =>
+        res.as[List[LanguageProfile]].toOption.flatMap(_.headOption).map(_.id) match {
+          case some @ Some(id) =>
+            logger.debug(s"Using Sonarr language profile id $id (Sonarr v3 compatibility)")
+            some
+          case None =>
+            logger.info("No Sonarr language profiles found (expected on Sonarr v4+), languageProfileId will be omitted")
+            None
+        }
+      case Left(err) =>
+        logger.info("Sonarr language profile endpoint unavailable (expected on Sonarr v4+), languageProfileId will be omitted")
+        logger.debug(s"Sonarr languageprofile lookup error: $err")
+        None
+    }
 
   private def getRadarrConfig(
       configReader: ConfigurationReader,

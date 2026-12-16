@@ -11,6 +11,11 @@ private[radarr] trait RadarrConversions {
   )
 
   def toItem(movie: RadarrMovieExclusion): Item = toItem(
-    RadarrMovie(movie.movieTitle, movie.imdbId, movie.tmdbId, movie.id)
+    RadarrMovie(
+      movie.movieTitle.getOrElse(movie.tmdbId.fold(s"Excluded movie ${movie.id}")(id => s"Excluded movie tmdb $id")),
+      movie.imdbId,
+      movie.tmdbId,
+      movie.id
+    )
   )
 }

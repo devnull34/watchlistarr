@@ -11,6 +11,7 @@ case class RadarrPost(
     rootFolderPath: String,
     minimumAvailability: Option[String] = None,
     tags: List[Int] = List.empty[Int],
+    monitored: Boolean = true,
     addOptions: AddOptions = AddOptions()
 )
 
@@ -21,6 +22,7 @@ object RadarrPost {
       "tmdbId"           -> post.tmdbId.asJson,
       "qualityProfileId" -> post.qualityProfileId.asJson,
       "rootFolderPath"   -> post.rootFolderPath.asJson,
+      "monitored"        -> post.monitored.asJson,
       "tags"             -> post.tags.asJson
     )
     post.minimumAvailability.foreach { avail =>

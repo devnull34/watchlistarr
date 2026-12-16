@@ -1,6 +1,18 @@
 # Getting Started With Configuration
 There are two main ways to run Watchlistarr. The recommended (and simpler way) is to use Docker. For Windows, this is called Docker for Windows, and comes with a nice UI to manage your docker applications, including starting and stopping multiple applications.
 
+## Sonarr / Radarr compatibility
+
+Watchlistarr talks to Sonarr and Radarr through their `/api/v3` endpoints, which are still used by Sonarr v4 (including
+nightly) and Radarr v5/v6/v7+.
+
+* **Sonarr v4+** removed language profiles. Watchlistarr probes `/api/v3/languageprofile` at startup; if it returns 404,
+  an empty list or anything unexpected, it logs an info message and omits `languageProfileId` when adding series. On
+  Sonarr v3 the first language profile is still used. No configuration change is needed.
+* New series are added with `monitored: true` and `seasonFolder: true`; new movies with `monitored: true`.
+* Deletes use `deleteFiles` plus `addImportListExclusion=false` (Sonarr) / `addImportExclusion=false` (Radarr), so a
+  deleted item is not added to the exclusion list.
+
 ## Docker
 
 ```bash

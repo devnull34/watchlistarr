@@ -19,7 +19,7 @@ case class SonarrConfiguration(
     sonarrRootFolder: String,
     sonarrBypassIgnored: Boolean,
     sonarrSeasonMonitoring: String,
-    sonarrLanguageProfileId: Int,
+    sonarrLanguageProfileId: Option[Int],
     sonarrTagIds: Set[Int]
 )
 

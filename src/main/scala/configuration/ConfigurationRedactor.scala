@@ -12,7 +12,7 @@ object ConfigurationRedactor {
       |    sonarrQualityProfileId: ${config.sonarrConfiguration.sonarrQualityProfileId}
       |    sonarrRootFolder: ${config.sonarrConfiguration.sonarrRootFolder}
       |    sonarrBypassIgnored: ${config.sonarrConfiguration.sonarrBypassIgnored}
-      |    sonarrLanguageProfileId: ${config.sonarrConfiguration.sonarrLanguageProfileId}
+      |    sonarrLanguageProfileId: ${config.sonarrConfiguration.sonarrLanguageProfileId.fold("not used (Sonarr v4+)")(_.toString)}
       |    sonarrTagIds: ${config.sonarrConfiguration.sonarrTagIds.mkString(",")}
       |
       |  RadarrConfiguration:
