@@ -1,7 +1,12 @@
-# Build on JDK 25 (LTS); Scala 2.13.18 + sbt 1.13.2 officially support it
-FROM sbtscala/scala-sbt:eclipse-temurin-25.0.5.1_2_1.13.2_2.13.18 AS build
+# Build on JDK 25 (LTS) via public.ecr.aws (avoids Docker Hub rate limits); Scala 2.13.18 + sbt 1.13.2 officially support it
+FROM public.ecr.aws/docker/library/eclipse-temurin:25-jdk-alpine AS build
 
-USER root
+ARG SBT_VERSION=1.13.2
+RUN apk add --no-cache bash curl tar \
+ && curl -fsSL "https://github.com/sbt/sbt/releases/download/v${SBT_VERSION}/sbt-${SBT_VERSION}.tgz" \
+  | tar -xz -C /usr/local \
+ && ln -s /usr/local/sbt/bin/sbt /usr/local/bin/sbt
+
 WORKDIR /app
 
 # Resolve dependencies in their own layer so source edits don't re-download them
@@ -12,7 +17,7 @@ RUN sbt update
 COPY src ./src
 RUN sbt test stage && chmod a+rx /app/target/universal/stage/bin/*
 
-FROM eclipse-temurin:25-jre-alpine
+FROM public.ecr.aws/docker/library/eclipse-temurin:25-jre-alpine
 
 WORKDIR /app
 RUN apk add --no-cache bash
