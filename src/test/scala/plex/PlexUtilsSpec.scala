@@ -7,13 +7,12 @@ import model.{GraphQLQuery, Item}
 import org.http4s.{Method, Uri}
 import org.scalamock.scalatest.MockFactory
 import cats.effect.unsafe.implicits.global
-import configuration.{Configuration, PlexConfiguration}
+import configuration.PlexConfiguration
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import io.circe.generic.extras.auto._
 import io.circe.syntax.EncoderOps
 
-import scala.concurrent.duration.DurationInt
 import scala.io.Source
 
 class PlexUtilsSpec extends AnyFlatSpec with Matchers with PlexUtils with MockFactory {

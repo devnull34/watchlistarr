@@ -1,6 +1,16 @@
-# https://docs.docker.com/engine/reference/builder/#dockerignore-file
-/*
-!/build.sbt
-!/docker/entrypoint.sh
-!/project
-!/src
+# Only send what the build needs to the Docker daemon
+*
+!build.sbt
+!project/
+!src/
+!docker/entrypoint.sh
+
+# Never ship build output, VCS or IDE metadata (also nested, e.g. project/target)
+**/target/
+**/.bsp/
+.git/
+.idea/
+*.iml
+.vscode/
+.env
+config/

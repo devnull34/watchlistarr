@@ -1,5 +1,6 @@
 import cats.data.EitherT
 import cats.effect.IO
+import cats.syntax.all._
 import configuration.Configuration
 import http.HttpClient
 import model.Item
@@ -7,32 +8,19 @@ import org.slf4j.LoggerFactory
 import plex.PlexUtils
 import radarr.RadarrUtils
 import sonarr.SonarrUtils
-import cats.implicits._
 
 object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
   def run(config: Configuration, client: HttpClient, runFullSync: Boolean): IO[Unit] = {
-    val result = for {
-      selfWatchlist <-
-        if (runFullSync)
-          getSelfWatchlist(config.plexConfiguration, client)
-        else
-          EitherT.pure[IO, Throwable](Set.empty[Item])
-      _ = if (runFullSync)
-        logger.info(s"Found ${selfWatchlist.size} items on user's watchlist using the plex token")
-      othersWatchlist <-
-        if (config.plexConfiguration.skipFriendSync || !runFullSync)
-          EitherT.pure[IO, Throwable](Set.empty[Item])
-        else
-          getOthersWatchlist(config.plexConfiguration, client)
-      watchlistDatas <- EitherT[IO, Throwable, List[Set[Item]]](
-        config.plexConfiguration.plexWatchlistUrls.map(fetchWatchlistFromRss(client)).toList.sequence.map(Right(_))
-      )
-      watchlistData = watchlistDatas.flatten.toSet
-      _ = if (runFullSync)
-        logger.info(s"Found ${othersWatchlist.size} items on other available watchlists using the plex token")
+    val plex  = config.plexConfiguration
+    val empty = EitherT.pure[IO, Throwable](Set.empty[Item])
+
+    val cycle = for {
+      self    <- if (runFullSync) getSelfWatchlist(plex, client) else empty
+      friends <- if (runFullSync && !plex.skipFriendSync) getOthersWatchlist(plex, client) else empty
+      rss     <- EitherT.liftF[IO, Throwable, Set[Item]](fetchRssWatchlists(client)(plex))
       movies <- fetchMovies(client)(
         config.radarrConfiguration.radarrApiKey,
         config.radarrConfiguration.radarrBaseUrl,
@@ -43,57 +31,39 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
         config.sonarrConfiguration.sonarrBaseUrl,
         config.sonarrConfiguration.sonarrBypassIgnored
       )
-      allIds = movies ++ series
-      _ <- missingIds(client)(config)(allIds, selfWatchlist ++ othersWatchlist ++ watchlistData)
-    } yield ()
+      watchlist = self ++ friends ++ rss
+      outcomes <- EitherT.liftF[IO, Throwable, List[Outcome]](
+        addMissing(client, config)(movies ++ series, watchlist)
+      )
+    } yield s"watchlist=${watchlist.size} (self=${self.size}, friends=${friends.size}, rss=${rss.size}), " +
+      s"radarr=${movies.size}, sonarr=${series.size}, " + Outcome.summary("added", outcomes)
 
-    result
-      .leftMap { err =>
-        logger.warn(s"An error occurred: $err")
-        err
-      }
-      .value
-      .map(_.getOrElse(()))
+    SyncLogging.timed(if (runFullSync) "Plex full sync" else "Plex RSS sync")(cycle)
   }
 
-  private def missingIds(
-      client: HttpClient
-  )(config: Configuration)(existingItems: Set[Item], watchlist: Set[Item]): EitherT[IO, Throwable, Set[Unit]] = {
-    for {
-      watchlistedItem <- watchlist
-      maybeExistingItem = existingItems.exists(_.matches(watchlistedItem))
-      category          = watchlistedItem.category
-      task = EitherT.fromEither[IO]((maybeExistingItem, category) match {
-        case (true, c) =>
-          logger.debug(s"$c \"${watchlistedItem.title}\" already exists in Sonarr/Radarr")
-          Right(IO.unit)
+  // Sequential on purpose: be gentle with Sonarr/Radarr
+  private def addMissing(client: HttpClient, config: Configuration)(
+      existing: Set[Item],
+      watchlist: Set[Item]
+  ): IO[List[Outcome]] =
+    watchlist.toList.traverse { item =>
+      if (existing.exists(_.matches(item))) {
+        logger.debug(s"${item.category} \"${item.title}\" already exists in Sonarr/Radarr")
+        IO.pure(Outcome.Present)
+      } else
+        item.category match {
+          case "show" if item.getTvdbId.isDefined =>
+            addToSonarr(client)(config.sonarrConfiguration)(item).map(toOutcome)
+          case "movie" if item.getTmdbId.isDefined =>
+            addToRadarr(client)(config.radarrConfiguration)(item).map(toOutcome)
+          case "show" | "movie" =>
+            logger.debug(s"Skipping ${item.category} \"${item.title}\": no tvdb/tmdb ID available")
+            IO.pure(Outcome.Skipped)
+          case other =>
+            logger.warn(s"Found $other \"${item.title}\", but I don't recognize the category")
+            IO.pure(Outcome.Failed)
+        }
+    }
 
-        case (false, "show") =>
-          if (watchlistedItem.getTvdbId.isDefined) {
-            logger.debug(s"Found show \"${watchlistedItem.title}\" which does not exist yet in Sonarr")
-            Right(addToSonarr(client)(config.sonarrConfiguration)(watchlistedItem))
-          } else {
-            logger.debug(
-              s"Found show \"${watchlistedItem.title}\" which does not exist yet in Sonarr, but we do not have the tvdb ID so will skip adding"
-            )
-            Right(IO.unit)
-          }
-        case (false, "movie") =>
-          if (watchlistedItem.getTmdbId.isDefined) {
-            logger.debug(s"Found movie \"${watchlistedItem.title}\" which does not exist yet in Radarr")
-            Right(addToRadarr(client)(config.radarrConfiguration)(watchlistedItem))
-          } else {
-            logger.debug(
-              s"Found movie \"${watchlistedItem.title}\" which does not exist yet in Radarr, but we do not have the tmdb ID so will skip adding"
-            )
-            Right(IO.unit)
-          }
-
-        case (false, c) =>
-          logger.warn(s"Found $c \"${watchlistedItem.title}\", but I don't recognize the category")
-          Left(new Throwable(s"Unknown category $c"))
-      })
-    } yield task.flatMap(EitherT.liftF[IO, Throwable, Unit])
-  }.toList.sequence.map(_.toSet)
-
+  private def toOutcome(success: Boolean): Outcome = if (success) Outcome.Done else Outcome.Failed
 }

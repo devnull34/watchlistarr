@@ -1,11 +1,9 @@
 package configuration
 
 import cats.effect.IO
-import cats.implicits.toTraverseOps
-import cats.implicits._
-import http.HttpClient
+import cats.syntax.all._
+import http.{ArrClient, HttpClient}
 import io.circe.generic.auto._
-import io.circe.syntax._
 import io.circe.Json
 import org.http4s.{Method, Uri}
 import org.slf4j.LoggerFactory
@@ -209,10 +207,7 @@ object ConfigurationUtils {
       }
       .toList
       .sequence
-      .map(_.collect { case Some(r) =>
-        r
-      })
-      .map(_.toSet)
+      .map(_.flatten.toSet)
   }
 
   private def getQualityProfileId(allProfiles: List[QualityProfile], maybeEnvVariable: Option[String]): Int =
@@ -341,12 +336,12 @@ object ConfigurationUtils {
   private def toArr(
       client: HttpClient
   )(baseUrl: Uri, apiKey: String, endpoint: String, payload: Option[Json] = None): IO[Either[Throwable, Json]] =
-    payload match {
-      case None =>
-        client.httpRequest(Method.GET, baseUrl / "api" / "v3" / endpoint, Some(apiKey))
-      case Some(_) =>
-        client.httpRequest(Method.POST, baseUrl / "api" / "v3" / endpoint, Some(apiKey), payload)
-    }
+    client.httpRequest(
+      if (payload.isDefined) Method.POST else Method.GET,
+      ArrClient.apiUri(baseUrl, endpoint),
+      Some(apiKey),
+      payload
+    )
 
   private def getRssFromPlexToken(client: HttpClient)(token: String, rssType: String): IO[Option[String]] = {
     val url = Uri

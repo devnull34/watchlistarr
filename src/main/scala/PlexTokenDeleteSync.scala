@@ -1,6 +1,6 @@
 import cats.data.EitherT
 import cats.effect.IO
-import cats.implicits._
+import cats.syntax.all._
 import configuration.Configuration
 import http.HttpClient
 import model.Item
@@ -14,75 +14,74 @@ object PlexTokenDeleteSync extends PlexUtils with SonarrUtils with RadarrUtils {
   private val logger = LoggerFactory.getLogger(getClass)
 
   def run(config: Configuration, client: HttpClient): IO[Unit] = {
-    val result = for {
-      selfWatchlist <- getSelfWatchlist(config.plexConfiguration, client)
-      othersWatchlist <-
-        if (config.plexConfiguration.skipFriendSync) EitherT.pure[IO, Throwable](Set.empty[Item])
-        else getOthersWatchlist(config.plexConfiguration, client)
-      watchlistDatas <- EitherT[IO, Throwable, List[Set[Item]]](
-        config.plexConfiguration.plexWatchlistUrls.map(fetchWatchlistFromRss(client)).toList.sequence.map(Right(_))
-      )
-      watchlistData = watchlistDatas.flatten.toSet
-      moviesWithoutExclusions <- fetchMovies(client)(
+    val plex = config.plexConfiguration
+
+    val cycle = for {
+      self <- getSelfWatchlist(plex, client)
+      friends <-
+        if (plex.skipFriendSync) EitherT.pure[IO, Throwable](Set.empty[Item]) else getOthersWatchlist(plex, client)
+      rss <- EitherT.liftF[IO, Throwable, Set[Item]](fetchRssWatchlists(client)(plex))
+      movies <- fetchMovies(client)(
         config.radarrConfiguration.radarrApiKey,
         config.radarrConfiguration.radarrBaseUrl,
         bypass = true
       )
-      seriesWithoutExclusions <- fetchSeries(client)(
+      series <- fetchSeries(client)(
         config.sonarrConfiguration.sonarrApiKey,
         config.sonarrConfiguration.sonarrBaseUrl,
         bypass = true
       )
-      allIdsWithoutExclusions = moviesWithoutExclusions ++ seriesWithoutExclusions
-      _ <- missingIdsOnPlex(client)(config)(allIdsWithoutExclusions, selfWatchlist ++ othersWatchlist ++ watchlistData)
-    } yield ()
+      watchlist = self ++ friends ++ rss
+      outcomes <- EitherT.liftF[IO, Throwable, List[Outcome]](
+        deleteMissing(client, config)(movies ++ series, watchlist)
+      )
+    } yield s"watchlist=${watchlist.size}, radarr=${movies.size}, sonarr=${series.size}, " +
+      Outcome.summary("deleted", outcomes)
 
-    result
-      .leftMap { err =>
-        logger.warn(s"An error occurred: $err")
-        err
-      }
-      .value
-      .map(_.getOrElse(()))
+    SyncLogging.timed("Plex delete sync")(cycle)
   }
 
-  private def missingIdsOnPlex(
-      client: HttpClient
-  )(config: Configuration)(existingItems: Set[Item], watchlist: Set[Item]): EitherT[IO, Throwable, Set[Unit]] = {
-    for {
-      item <- existingItems
-      maybeExistingItem = watchlist.exists(_.matches(item))
-      task = (maybeExistingItem, item.category) match {
-        case (true, c) =>
-          logger.debug(s"$c \"${item.title}\" already exists in Plex")
-          EitherT[IO, Throwable, Unit](IO.pure(Right(())))
-        case (false, "show") =>
-          deleteSeries(client, config)(item)
-        case (false, "movie") =>
-          deleteMovie(client, config)(item)
-        case (false, c) =>
-          logger.warn(s"Found $c \"${item.title}\", but I don't recognize the category")
-          EitherT[IO, Throwable, Unit](IO.pure(Left(new Throwable(s"Unknown category $c"))))
+  private def deleteMissing(client: HttpClient, config: Configuration)(
+      existing: Set[Item],
+      watchlist: Set[Item]
+  ): IO[List[Outcome]] = {
+    val del = config.deleteConfiguration
+
+    def delete(item: Item)(enabled: Boolean, run: => EitherT[IO, Throwable, Unit]): IO[Outcome] =
+      if (enabled)
+        run.value.map {
+          case Right(_) => Outcome.Done
+          case Left(err) =>
+            logger.warn(s"Unable to delete ${item.category} \"${item.title}\": $err")
+            Outcome.Failed
+        }
+      else {
+        logger.info(s"Found ${item.category} \"${item.title}\" which is not watchlisted on Plex (deleting disabled)")
+        IO.pure(Outcome.Skipped)
       }
-    } yield task
-  }.toList.sequence.map(_.toSet)
 
-  private def deleteMovie(client: HttpClient, config: Configuration)(movie: Item): EitherT[IO, Throwable, Unit] =
-    if (config.deleteConfiguration.movieDeleting) {
-      deleteFromRadarr(client, config.radarrConfiguration, config.deleteConfiguration.deleteFiles)(movie)
-    } else {
-      logger.info(s"Found movie \"${movie.title}\" which is not watchlisted on Plex")
-      EitherT.pure[IO, Throwable](())
+    existing.toList.traverse { item =>
+      if (watchlist.exists(_.matches(item))) {
+        logger.debug(s"${item.category} \"${item.title}\" already exists in Plex")
+        IO.pure(Outcome.Present)
+      } else
+        item.category match {
+          case "movie" =>
+            delete(item)(
+              del.movieDeleting,
+              deleteFromRadarr(client, config.radarrConfiguration, del.deleteFiles)(item)
+            )
+          case "show" =>
+            val enabled = item.ended match {
+              case Some(true)  => del.endedShowDeleting
+              case Some(false) => del.continuingShowDeleting
+              case None        => false
+            }
+            delete(item)(enabled, deleteFromSonarr(client, config.sonarrConfiguration, del.deleteFiles)(item))
+          case other =>
+            logger.warn(s"Found $other \"${item.title}\", but I don't recognize the category")
+            IO.pure(Outcome.Failed)
+        }
     }
-
-  private def deleteSeries(client: HttpClient, config: Configuration)(show: Item): EitherT[IO, Throwable, Unit] =
-    if (show.ended.contains(true) && config.deleteConfiguration.endedShowDeleting) {
-      deleteFromSonarr(client, config.sonarrConfiguration, config.deleteConfiguration.deleteFiles)(show)
-    } else if (show.ended.contains(false) && config.deleteConfiguration.continuingShowDeleting) {
-      deleteFromSonarr(client, config.sonarrConfiguration, config.deleteConfiguration.deleteFiles)(show)
-    } else {
-      logger.info(s"Found show \"${show.title}\" which is not watchlisted on Plex")
-      EitherT[IO, Throwable, Unit](IO.pure(Right(())))
-    }
-
+  }
 }

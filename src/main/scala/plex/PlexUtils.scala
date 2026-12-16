@@ -2,7 +2,7 @@ package plex
 
 import cats.data.EitherT
 import cats.effect.IO
-import cats.implicits.toTraverseOps
+import cats.syntax.all._
 import configuration.PlexConfiguration
 import http.HttpClient
 import model.{GraphQLQuery, Item}
@@ -10,7 +10,6 @@ import org.http4s.{Method, Uri}
 import org.slf4j.LoggerFactory
 import io.circe.Json
 import io.circe.generic.extras
-import io.circe.Json
 import io.circe.generic.extras.auto._
 import io.circe.syntax.EncoderOps
 import org.http4s.client.UnexpectedStatus
@@ -45,6 +44,9 @@ trait PlexUtils {
     }
   }
 
+  protected def fetchRssWatchlists(client: HttpClient)(config: PlexConfiguration): IO[Set[Item]] =
+    config.plexWatchlistUrls.toList.traverse(fetchWatchlistFromRss(client)).map(_.flatten.toSet)
+
   protected def ping(client: HttpClient)(config: PlexConfiguration): IO[Unit] =
     config.plexTokens
       .map { token =>
@@ -61,8 +63,7 @@ trait PlexUtils {
         }
       }
       .toList
-      .sequence
-      .map(_ => ())
+      .sequence_
 
   protected def getSelfWatchlist(
       config: PlexConfiguration,
@@ -204,19 +205,15 @@ trait PlexUtils {
   // so we need to make additional calls to Plex to get more information
   private def toItems(config: PlexConfiguration, client: HttpClient)(plex: TokenWatchlist): IO[Set[Item]] =
     plex.MediaContainer.Metadata
-      .map(i =>
-        toItems(config, client, i).leftMap { err =>
-          logger.warn(s"Found item ${i.title} on the watchlist, but we cannot find this in Plex's database.")
-          err
+      .traverse { i =>
+        toItems(config, client, i).value.map {
+          case Right(item) => Some(item)
+          case Left(err) =>
+            logger.warn(s"Found item \"${i.title}\" on the watchlist, but cannot find it in Plex's database: $err")
+            None
         }
-      )
-      .foldLeft(IO.pure(Set.empty[Item])) { case (acc, eitherT) =>
-        for {
-          eitherItem <- eitherT.value
-          itemsToAdd = eitherItem.map(Set(_)).getOrElse(Set.empty)
-          accumulatedItems <- acc
-        } yield accumulatedItems ++ itemsToAdd
       }
+      .map(_.flatten.toSet)
 
   private def toItems(
       config: PlexConfiguration,

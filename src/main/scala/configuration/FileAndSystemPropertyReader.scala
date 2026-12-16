@@ -68,10 +68,9 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     case (k, v: java.lang.Boolean) =>
       List((k, v.toString))
 
-    case (k, v: util.LinkedHashMap[String, _]) =>
-      val flattenedInner = flattenYaml(Map.from(v.asScala))
-      flattenedInner.map { case (innerK, innerV) =>
-        (s"$k.$innerK", innerV)
+    case (k, v: util.Map[_, _]) =>
+      flattenYaml(v.asScala.map { case (innerK, innerV) => innerK.toString -> innerV }.toMap).map {
+        case (innerK, innerV) => (s"$k.$innerK", innerV)
       }.toList
 
     case (k, v) =>

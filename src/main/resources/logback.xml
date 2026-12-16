@@ -1,11 +1,17 @@
 <configuration>
+    <!-- Level comes from -Dlog.level (set by the Docker entrypoint from LOG_LEVEL), then the LOG_LEVEL env var, then INFO -->
+    <variable name="LEVEL" value="${log.level:-${LOG_LEVEL:-INFO}}"/>
+
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
         <encoder>
             <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
         </encoder>
     </appender>
 
-    <root level="${log.level:-INFO}">
-        <appender-ref ref="STDOUT" />
+    <!-- http4s/fs2 internals are very chatty at DEBUG; keep them at INFO unless explicitly changed -->
+    <logger name="org.http4s" level="INFO"/>
+
+    <root level="${LEVEL}">
+        <appender-ref ref="STDOUT"/>
     </root>
 </configuration>

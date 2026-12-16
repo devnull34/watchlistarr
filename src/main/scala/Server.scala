@@ -1,7 +1,7 @@
 import cats.effect._
 import cats.effect.std.Random
-import cats.implicits.catsSyntaxTuple4Parallel
-import configuration.{Configuration, ConfigurationUtils, FileAndSystemPropertyReader}
+import cats.syntax.all._
+import configuration.{ConfigurationUtils, FileAndSystemPropertyReader}
 import http.HttpClient
 import org.slf4j.LoggerFactory
 
@@ -13,77 +13,53 @@ object Server extends IOApp {
   private val logger = LoggerFactory.getLogger(getClass)
 
   override protected def reportFailure(err: Throwable): IO[Unit] = err match {
-    case _: ClosedChannelException => IO.pure(logger.debug("Suppressing ClosedChannelException error", err))
-    case _                         => IO.pure(logger.error("Failure caught and handled by IOApp", err))
+    case _: ClosedChannelException => IO(logger.debug("Suppressing ClosedChannelException error", err))
+    case _                         => IO(logger.error("Failure caught and handled by IOApp", err))
   }
 
-  def run(args: List[String]): IO[ExitCode] = {
-    val configReader = FileAndSystemPropertyReader
-    val httpClient   = new HttpClient
+  private val version = IO {
+    val props  = new java.util.Properties()
+    val stream = getClass.getClassLoader.getResourceAsStream("version.properties")
+    if (stream != null) try props.load(stream) finally stream.close()
+    props.getProperty("version", "unknown")
+  }
 
-    val version = IO {
-      val props = new java.util.Properties()
-      val stream = getClass.getClassLoader.getResourceAsStream("version.properties")
-      if (stream != null) {
-        try props.load(stream) finally stream.close()
+  // A single HTTP client is shared by every sync for the lifetime of the app (see HttpClient.resource).
+  def run(args: List[String]): IO[ExitCode] = HttpClient.resource.use { httpClient =>
+    for {
+      v <- version
+      _ <- IO {
+        val rt = Runtime.getRuntime
+        logger.info(
+          s"watchlistarr v$v starting on Java ${System.getProperty("java.version")}, " +
+            s"maxHeap=${rt.maxMemory / (1024 * 1024)}MB, cpus=${rt.availableProcessors}"
+        )
       }
-      props.getProperty("version", "unknown")
-    }
-
-    for {
-      v             <- version
-      _             <- IO(logger.info(s"watchlistarr v$v starting"))
-      initialConfig <- ConfigurationUtils.create(configReader, httpClient)
-      configRef     <- Ref.of[IO, Configuration](initialConfig)
-      result <- (
-        pingTokenSync(configRef, httpClient),
-        plexRssSync(configRef, httpClient),
-        plexTokenDeleteSync(configRef, httpClient),
-        plexFullSync(configRef, httpClient)
-      ).parTupled.as(ExitCode.Success)
-    } yield result
+      config <- ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient)
+      random <- Random.scalaUtilRandom[IO]
+      // We should be considerate with the Plex servers, so jitter the RSS interval
+      rssDelay = random
+        .nextLongBounded(3 * config.refreshInterval.toMillis)
+        .map(jitter => config.refreshInterval + jitter.millis)
+      _ <- List[IO[Unit]](
+        repeat("Plex token ping")(PingTokenSync.run(config, httpClient), IO.pure(24.hours)),
+        repeat("Plex RSS sync")(PlexTokenSync.run(config, httpClient, runFullSync = false), rssDelay),
+        repeat("Plex delete sync")(
+          PlexTokenDeleteSync.run(config, httpClient),
+          IO.pure(config.deleteConfiguration.deleteInterval)
+        ),
+        repeat("Plex full sync")(PlexTokenSync.run(config, httpClient, runFullSync = true), IO.pure(19.minutes))
+      ).parSequence_
+    } yield ExitCode.Success
   }
 
-  private def fetchLatestConfig(configRef: Ref[IO, Configuration]): IO[Configuration] =
-    configRef.get
-
-  private def pingTokenSync(configRef: Ref[IO, Configuration], httpClient: HttpClient): IO[Unit] =
-    for {
-      config <- fetchLatestConfig(configRef)
-      _      <- PingTokenSync.run(config, httpClient)
-      _      <- IO.sleep(24.hours)
-      _      <- pingTokenSync(configRef, httpClient)
-    } yield ()
-
-  private def plexRssSync(
-      configRef: Ref[IO, Configuration],
-      httpClient: HttpClient
-  ): IO[Unit] =
-    for {
-      config       <- fetchLatestConfig(configRef)
-      _            <- PlexTokenSync.run(config, httpClient, runFullSync = false)
-      // We should be considerate with the Plex servers
-      randomMillis <- Random.scalaUtilRandom[IO].flatMap(_.nextLongBounded(3 * config.refreshInterval.toMillis))
-      _            <- IO.sleep(config.refreshInterval + randomMillis.millis)
-      _            <- plexRssSync(configRef, httpClient)
-    } yield ()
-
-  private def plexFullSync(
-      configRef: Ref[IO, Configuration],
-      httpClient: HttpClient
-  ): IO[Unit] =
-    for {
-      config <- fetchLatestConfig(configRef)
-      _      <- PlexTokenSync.run(config, httpClient, runFullSync = true)
-      _      <- IO.sleep(19.minutes)
-      _      <- plexFullSync(configRef, httpClient)
-    } yield ()
-
-  private def plexTokenDeleteSync(configRef: Ref[IO, Configuration], httpClient: HttpClient): IO[Unit] =
-    for {
-      config <- fetchLatestConfig(configRef)
-      _      <- PlexTokenDeleteSync.run(config, httpClient)
-      _      <- IO.sleep(config.deleteConfiguration.deleteInterval)
-      _      <- plexTokenDeleteSync(configRef, httpClient)
-    } yield ()
+  /** Runs `task` forever with `delay` between runs.
+    *
+    * Memory-leak fix: the previous `for { _ <- task; _ <- sleep; _ <- loop() } yield ()` recursion appended a `map`
+    * continuation on every iteration, so the fiber's continuation stack grew without bound. `foreverM` is constant
+    * space. Unexpected errors are logged so one bad cycle never kills the loop (or the whole app).
+    */
+  private def repeat(name: String)(task: IO[Unit], delay: IO[FiniteDuration]): IO[Nothing] =
+    (task.handleErrorWith(err => IO(logger.error(s"$name failed unexpectedly", err))) >> delay.flatMap(IO.sleep))
+      .foreverM
 }

@@ -1,18 +1,18 @@
-FROM hseeberger/scala-sbt:eclipse-temurin-11.0.14.1_1.6.2_2.13.8 AS build
+# Build on JDK 25 (LTS); Scala 2.13.18 + sbt 1.13.2 officially support it
+FROM sbtscala/scala-sbt:eclipse-temurin-25.0.5.1_2_1.13.2_2.13.18 AS build
 
+USER root
 WORKDIR /app
 
-# Copy project definition first for caching
+# Resolve dependencies in their own layer so source edits don't re-download them
 COPY project ./project
 COPY build.sbt ./
+RUN sbt update
 
-# Copy the rest of the source code
-COPY . .
+COPY src ./src
+RUN sbt test stage && chmod a+rx /app/target/universal/stage/bin/*
 
-RUN sbt update test stage
-RUN chmod a+rx /app/target/universal/stage/bin/*
-
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 WORKDIR /app
 RUN apk add --no-cache bash

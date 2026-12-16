@@ -1,102 +1,47 @@
 #!/bin/bash
+# Maps container environment variables to -D system properties for watchlistarr.
+
+# Container-aware JVM defaults. The sbt-native-packager launcher reads $JAVA_OPTS from the environment.
+# (Previously "-Xmx100m" was appended after the app args, where the launcher treated it as an application
+# argument and silently ignored it, leaving the heap unbounded relative to the container limit.)
+# User-supplied JAVA_OPTS come last so they override these defaults (e.g. JAVA_OPTS="-XX:MaxRAMPercentage=50").
+export JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -XX:+UseStringDeduplication -XX:+ExitOnOutOfMemoryError ${JAVA_OPTS:-}"
+
 CMD=("/app/bin/watchlistarr")
 
-JAVA_OPTS=(-Xmx100m)
+# ENV_VAR=system.property
+MAPPINGS=(
+  SONARR_API_KEY=sonarr.apikey
+  SONARR_BASE_URL=sonarr.baseUrl
+  SONARR_QUALITY_PROFILE=sonarr.qualityProfile
+  SONARR_ROOT_FOLDER=sonarr.rootFolder
+  SONARR_BYPASS_IGNORED=sonarr.bypassIgnored
+  SONARR_SEASON_MONITORING=sonarr.seasonMonitoring
+  SONARR_TAGS=sonarr.tags
+  RADARR_API_KEY=radarr.apikey
+  RADARR_BASE_URL=radarr.baseUrl
+  RADARR_QUALITY_PROFILE=radarr.qualityProfile
+  RADARR_ROOT_FOLDER=radarr.rootFolder
+  RADARR_AVAILABILITY=radarr.availability
+  RADARR_BYPASS_IGNORED=radarr.bypassIgnored
+  RADARR_TAGS=radarr.tags
+  PLEX_WATCHLIST_URL_1=plex.watchlist1
+  PLEX_WATCHLIST_URL_2=plex.watchlist2
+  PLEX_TOKEN=plex.token
+  SKIP_FRIEND_SYNC=plex.skipfriendsync
+  REFRESH_INTERVAL_SECONDS=interval.seconds
+  ALLOW_MOVIE_DELETING=delete.movie
+  ALLOW_ENDED_SHOW_DELETING=delete.endedShow
+  ALLOW_CONTINUING_SHOW_DELETING=delete.continuingShow
+  DELETE_INTERVAL_DAYS=delete.interval.days
+  LOG_LEVEL=log.level
+)
 
-if [ -n "$SONARR_API_KEY" ]; then
-  CMD+=("-Dsonarr.apikey=$SONARR_API_KEY")
-fi
+for mapping in "${MAPPINGS[@]}"; do
+  env_name="${mapping%%=*}"
+  if [ -n "${!env_name}" ]; then
+    CMD+=("-D${mapping#*=}=${!env_name}")
+  fi
+done
 
-if [ -n "$SONARR_BASE_URL" ]; then
-  CMD+=("-Dsonarr.baseUrl=$SONARR_BASE_URL")
-fi
-
-if [ -n "$SONARR_QUALITY_PROFILE" ]; then
-  CMD+=("-Dsonarr.qualityProfile=$SONARR_QUALITY_PROFILE")
-fi
-
-if [ -n "$SONARR_ROOT_FOLDER" ]; then
-  CMD+=("-Dsonarr.rootFolder=$SONARR_ROOT_FOLDER")
-fi
-
-if [ -n "$RADARR_API_KEY" ]; then
-  CMD+=("-Dradarr.apikey=$RADARR_API_KEY")
-fi
-
-if [ -n "$RADARR_BASE_URL" ]; then
-  CMD+=("-Dradarr.baseUrl=$RADARR_BASE_URL")
-fi
-
-if [ -n "$RADARR_QUALITY_PROFILE" ]; then
-  CMD+=("-Dradarr.qualityProfile=$RADARR_QUALITY_PROFILE")
-fi
-
-if [ -n "$RADARR_ROOT_FOLDER" ]; then
-  CMD+=("-Dradarr.rootFolder=$RADARR_ROOT_FOLDER")
-fi
-
-if [ -n "$RADARR_AVAILABILITY" ]; then
-  CMD+=("-Dradarr.availability=$RADARR_AVAILABILITY")
-fi
-
-if [ -n "$PLEX_WATCHLIST_URL_1" ]; then
-  CMD+=("-Dplex.watchlist1=$PLEX_WATCHLIST_URL_1")
-fi
-
-if [ -n "$PLEX_WATCHLIST_URL_2" ]; then
-  CMD+=("-Dplex.watchlist2=$PLEX_WATCHLIST_URL_2")
-fi
-
-if [ -n "$REFRESH_INTERVAL_SECONDS" ]; then
-  CMD+=("-Dinterval.seconds=$REFRESH_INTERVAL_SECONDS")
-fi
-
-if [ -n "$SONARR_BYPASS_IGNORED" ]; then
-  CMD+=("-Dsonarr.bypassIgnored=$SONARR_BYPASS_IGNORED")
-fi
-
-if [ -n "$RADARR_BYPASS_IGNORED" ]; then
-  CMD+=("-Dradarr.bypassIgnored=$RADARR_BYPASS_IGNORED")
-fi
-
-if [ -n "$SONARR_SEASON_MONITORING" ]; then
-  CMD+=("-Dsonarr.seasonMonitoring=$SONARR_SEASON_MONITORING")
-fi
-
-if [ -n "$PLEX_TOKEN" ]; then
-  CMD+=("-Dplex.token=$PLEX_TOKEN")
-fi
-
-if [ -n "$SKIP_FRIEND_SYNC" ]; then
-  CMD+=("-Dplex.skipfriendsync=$SKIP_FRIEND_SYNC")
-fi
-
-if [ -n "$ALLOW_MOVIE_DELETING" ]; then
-  CMD+=("-Ddelete.movie=$ALLOW_MOVIE_DELETING")
-fi
-
-if [ -n "$ALLOW_ENDED_SHOW_DELETING" ]; then
-  CMD+=("-Ddelete.endedShow=$ALLOW_ENDED_SHOW_DELETING")
-fi
-
-if [ -n "$ALLOW_CONTINUING_SHOW_DELETING" ]; then
-  CMD+=("-Ddelete.continuingShow=$ALLOW_CONTINUING_SHOW_DELETING")
-fi
-
-if [ -n "$DELETE_INTERVAL_DAYS" ]; then
-  CMD+=("-Ddelete.interval.days=$DELETE_INTERVAL_DAYS")
-fi
-
-if [ -n "$SONARR_TAGS" ]; then
-  CMD+=("-Dsonarr.tags=$SONARR_TAGS")
-fi
-
-if [ -n "$RADARR_TAGS" ]; then
-  CMD+=("-Dradarr.tags=$RADARR_TAGS")
-fi
-
-if [ -n "$LOG_LEVEL" ]; then
-  CMD+=("-Dlog.level=$LOG_LEVEL")
-fi
-
-exec "${CMD[@]}" "${JAVA_OPTS[@]}"
+exec "${CMD[@]}" "$@"
