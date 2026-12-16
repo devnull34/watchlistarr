@@ -46,6 +46,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
       radarrBaseUrl = Uri.unsafeFromString("https://localhost:7878"),
       radarrApiKey = "radarr-api-key",
       radarrQualityProfileId = 1,
+      radarrAvailability = None,
       radarrRootFolder = "/root/",
       radarrBypassIgnored = false,
       radarrTagIds = Set(2)
@@ -70,7 +71,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
       .expects(
         Method.GET,
         Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/sections/watchlist/all?X-Plex-Token=plex-token&X-Plex-Container-Start=0&X-Plex-Container-Size=300"
+          "https://discover.provider.plex.tv/library/sections/watchlist/all?X-Plex-Token=plex-token&X-Plex-Container-Start=0&X-Plex-Container-Size=100"
         ),
         None,
         None
