@@ -1,9 +1,9 @@
 import cats.data.EitherT
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import cats.syntax.all._
 import configuration.Configuration
 import http.HttpClient
-import model.Item
+import model.{Item, Outcome}
 import org.slf4j.LoggerFactory
 import plex.PlexUtils
 import radarr.RadarrUtils
@@ -13,57 +13,102 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  def run(config: Configuration, client: HttpClient, runFullSync: Boolean): IO[Unit] = {
-    val plex  = config.plexConfiguration
-    val empty = EitherT.pure[IO, Throwable](Set.empty[Item])
+  /** Full sync: own watchlists (per token), friends' watchlists and RSS feeds. Returns true if the cycle completed. */
+  def runFull(config: Configuration, client: HttpClient): IO[Boolean] = {
+    val plex = config.plexConfiguration
 
     val cycle = for {
-      self    <- if (runFullSync) getSelfWatchlist(plex, client) else empty
-      friends <- if (runFullSync && !plex.skipFriendSync) getOthersWatchlist(plex, client) else empty
+      self    <- EitherT.liftF[IO, Throwable, Set[Item]](getSelfWatchlist(plex, client))
+      friends <- EitherT.liftF[IO, Throwable, Set[Item]](
+        if (plex.skipFriendSync) IO.pure(Set.empty[Item]) else getOthersWatchlist(plex, client)
+      )
       rss     <- EitherT.liftF[IO, Throwable, Set[Item]](fetchRssWatchlists(client)(plex))
-      movies <- fetchMovies(client)(
-        config.radarrConfiguration.radarrApiKey,
-        config.radarrConfiguration.radarrBaseUrl,
-        config.radarrConfiguration.radarrBypassIgnored
-      )
-      series <- fetchSeries(client)(
-        config.sonarrConfiguration.sonarrApiKey,
-        config.sonarrConfiguration.sonarrBaseUrl,
-        config.sonarrConfiguration.sonarrBypassIgnored
-      )
-      watchlist = self ++ friends ++ rss
-      outcomes <- EitherT.liftF[IO, Throwable, List[Outcome]](
-        addMissing(client, config)(movies ++ series, watchlist)
-      )
-    } yield s"watchlist=${watchlist.size} (self=${self.size}, friends=${friends.size}, rss=${rss.size}), " +
-      s"radarr=${movies.size}, sonarr=${series.size}, " + Outcome.summary("added", outcomes)
+      summary <- sync(config, client)(self ++ friends ++ rss)
+    } yield s"self=${self.size}, friends=${friends.size}, rss=${rss.size}, $summary"
 
-    SyncLogging.timed(if (runFullSync) "Plex full sync" else "Plex RSS sync")(cycle)
+    SyncLogging.timed("Plex full sync")(cycle)
   }
 
-  // Sequential on purpose: be gentle with Sonarr/Radarr
+  /** RSS sync. Skips the (expensive) Sonarr/Radarr library download when the RSS items are empty or unchanged since
+    * the last completed RSS sync, tracked in `previous`. Returns true unless the cycle was aborted.
+    */
+  def runRss(config: Configuration, client: HttpClient, previous: Ref[IO, Set[Item]]): IO[Boolean] =
+    for {
+      rss  <- fetchRssWatchlists(client)(config.plexConfiguration)
+      last <- previous.get
+      completed <-
+        if (rss.isEmpty || rss == last)
+          IO(logger.debug(s"Plex RSS sync skipped: ${if (rss.isEmpty) "no items" else "no changes"}")).as(true)
+        else
+          SyncLogging
+            .timed("Plex RSS sync")(sync(config, client)(rss).map(s => s"rss=${rss.size}, $s"))
+            .flatTap(ok => previous.set(rss).whenA(ok))
+    } yield completed
+
+  /** Deduplicates the watchlist, downloads only the libraries that are needed, and adds what is missing. */
+  private def sync(config: Configuration, client: HttpClient)(watchlist: Set[Item]): EitherT[IO, Throwable, String] = {
+    val items = Item.deduplicate(watchlist)
+    val none  = EitherT.pure[IO, Throwable](Set.empty[Item])
+
+    for {
+      movies <- config.radarrConfiguration match {
+        case Some(r) if items.exists(_.category == "movie") =>
+          fetchMovies(client)(r.radarrApiKey, r.radarrBaseUrl, r.radarrBypassIgnored)
+        case _ => none
+      }
+      series <- config.sonarrConfiguration match {
+        case Some(s) if items.exists(_.category == "show") =>
+          fetchSeries(client)(s.sonarrApiKey, s.sonarrBaseUrl, s.sonarrBypassIgnored)
+        case _ => none
+      }
+      outcomes <- EitherT.liftF[IO, Throwable, List[Outcome]](addMissing(client, config)(movies ++ series, items))
+    } yield s"watchlist=${items.size}, radarr=${movies.size}, sonarr=${series.size}, " +
+      Outcome.summary("added", outcomes)
+  }
+
+  /** Sequential on purpose (be gentle with Sonarr/Radarr). Items added during this cycle are folded into the known
+    * library, so a title reached through several watchlists is never POSTed twice.
+    */
   private def addMissing(client: HttpClient, config: Configuration)(
       existing: Set[Item],
-      watchlist: Set[Item]
+      watchlist: List[Item]
   ): IO[List[Outcome]] =
-    watchlist.toList.traverse { item =>
-      if (existing.exists(_.matches(item))) {
-        logger.debug(s"${item.category} \"${item.title}\" already exists in Sonarr/Radarr")
-        IO.pure(Outcome.Present)
-      } else
-        item.category match {
-          case "show" if item.getTvdbId.isDefined =>
-            addToSonarr(client)(config.sonarrConfiguration)(item).map(toOutcome)
-          case "movie" if item.getTmdbId.isDefined =>
-            addToRadarr(client)(config.radarrConfiguration)(item).map(toOutcome)
-          case "show" | "movie" =>
-            logger.debug(s"Skipping ${item.category} \"${item.title}\": no tvdb/tmdb ID available")
-            IO.pure(Outcome.Skipped)
-          case other =>
-            logger.warn(s"Found $other \"${item.title}\", but I don't recognize the category")
-            IO.pure(Outcome.Failed)
-        }
-    }
+    watchlist
+      .foldLeftM((existing, List.empty[Outcome])) { case ((known, outcomes), item) =>
+        val outcome =
+          if (known.exists(_.matches(item))) {
+            logger.debug(s"${item.category} \"${item.title}\" already exists in Sonarr/Radarr")
+            IO.pure(Outcome.Present)
+          } else add(client, config)(item)
 
-  private def toOutcome(success: Boolean): Outcome = if (success) Outcome.Done else Outcome.Failed
+        outcome.map { o =>
+          val nowKnown = if (o == Outcome.Done || o == Outcome.Present) known + item else known
+          (nowKnown, o :: outcomes)
+        }
+      }
+      .map(_._2.reverse)
+
+  private def add(client: HttpClient, config: Configuration)(item: Item): IO[Outcome] = {
+    val perUserTags = config.plexConfiguration.perUserTags
+
+    def skip(reason: String): IO[Outcome] =
+      IO(logger.debug(s"Skipping ${item.category} \"${item.title}\": $reason")).as(Outcome.Skipped)
+
+    item.category match {
+      case "show" =>
+        config.sonarrConfiguration match {
+          case None                                => skip("Sonarr is not configured")
+          case Some(_) if item.getTvdbId.isEmpty   => skip("no tvdb ID available")
+          case Some(sonarr)                        => addToSonarr(client)(sonarr, perUserTags)(item)
+        }
+      case "movie" =>
+        config.radarrConfiguration match {
+          case None                                => skip("Radarr is not configured")
+          case Some(_) if item.getTmdbId.isEmpty   => skip("no tmdb ID available")
+          case Some(radarr)                        => addToRadarr(client)(radarr, perUserTags)(item)
+        }
+      case other =>
+        IO(logger.warn(s"Found $other \"${item.title}\", but I don't recognize the category")).as(Outcome.Failed)
+    }
+  }
 }

@@ -4,16 +4,20 @@ import cats.effect.{IO, Resource}
 import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import io.circe.Json
 import org.http4s.circe._
+import org.http4s.client.Client
 import org.http4s.client.middleware.FollowRedirect
-import org.http4s.client.{Client, UnexpectedStatus}
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.{Header, Method, Request, Uri}
+import org.http4s.{Header, Headers, Method, Request, Status, Uri}
 import org.slf4j.LoggerFactory
 import org.typelevel.ci.CIString
 
 import scala.concurrent.duration._
 
 trait HttpClient {
+
+  /** `apiKey` is sent as `X-Plex-Token` to Plex hosts (`*.plex.tv`) and as `X-Api-Key` to every other (Sonarr/Radarr)
+    * host, never both.
+    */
   def httpRequest(
       method: Method,
       url: Uri,
@@ -22,30 +26,56 @@ trait HttpClient {
   ): IO[Either[Throwable, Json]]
 }
 
+/** Non-2xx response. `uri` is already redacted; `body` is truncated and kept so callers can inspect *arr validation
+  * errors (e.g. "This movie has already been added").
+  */
+final case class HttpError(status: Status, method: Method, uri: Uri, body: String)
+    extends RuntimeException(s"$method $uri returned $status${if (body.isEmpty) "" else s": $body"}")
+
 object HttpClient {
 
-  /** One long-lived client (connection pool, SSLContext, selector) for the whole application lifetime.
-    *
-    * Memory-leak fix: previously every request ran `EmberClientBuilder...build.use(...)`, allocating and tearing down a
-    * full Ember client per call, which caused heavy allocation churn and steady heap growth.
+  private val ApiKeyHeader   = CIString("X-Api-Key")
+  private val PlexTokenHeader = CIString("X-Plex-Token")
+
+  /** One long-lived client (connection pool, SSLContext, selector) for the whole application lifetime. */
+  def resource: Resource[IO, HttpClient] = EmberClientBuilder.default[IO].build.map(fromClient)
+
+  /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. Redirects are followed, but the API key
+    * and Plex token headers are dropped when a redirect leaves the original host.
     */
-  def resource: Resource[IO, HttpClient] =
-    EmberClientBuilder.default[IO].build.map(c => fromClient(FollowRedirect(5)(c)))
+  def fromClient(client: Client[IO]): HttpClient =
+    new Http4sHttpClient(
+      FollowRedirect(
+        5,
+        h => Headers.SensitiveHeaders.contains(h) || h == ApiKeyHeader || h == PlexTokenHeader
+      )(client)
+    )
 
-  /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. */
-  def fromClient(client: Client[IO]): HttpClient = new Http4sHttpClient(client)
+  def isPlexHost(uri: Uri): Boolean =
+    uri.host.map(_.value.toLowerCase).exists(h => h == "plex.tv" || h.endsWith(".plex.tv"))
 
-  /** Strips the Plex token from URIs so they can be logged/reported safely. */
-  def redact(uri: Uri): Uri = uri.removeQueryParam("X-Plex-Token")
+  /** Strips secrets from URIs so they can be logged/reported safely: the `X-Plex-Token` query parameter and the
+    * private feed id of Plex RSS URLs (`https://rss.plex.tv/<secret>`).
+    */
+  def redact(uri: Uri): Uri = {
+    val noToken = uri.removeQueryParam("X-Plex-Token")
+    if (noToken.host.exists(_.value.equalsIgnoreCase("rss.plex.tv")) && noToken.path.nonEmpty)
+      noToken.withPath(Uri.Path.unsafeFromString("/REDACTED"))
+    else noToken
+  }
+
+  private[http] def authHeader(url: Uri, key: String): Header.Raw =
+    Header.Raw(if (isPlexHost(url)) PlexTokenHeader else ApiKeyHeader, key)
 }
 
 private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  // Short-lived, small cache that de-duplicates identical GETs issued by concurrent syncs.
-  // Memory-leak fix: the old cache also stored POST/DELETE payloads + responses (up to 1000 entries) and drove IO via
-  // the global runtime + unsafeToFuture. Only successful GET responses are cached now, bounded by size and TTL.
+  private val MaxErrorBody = 2000
+
+  // Short-lived, small cache that de-duplicates identical GETs issued by concurrent syncs. Only successful GETs are
+  // cached, bounded by size and TTL.
   private val getCache: Cache[(Uri, Option[String]), Json] =
     Scaffeine().expireAfterWrite(5.seconds).maximumSize(32).build[(Uri, Option[String]), Json]()
 
@@ -77,7 +107,7 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
       Header.Raw(CIString("Accept"), "application/json"),
       Header.Raw(CIString("Content-Type"), "application/json"),
       Header.Raw(CIString("User-Agent"), "watchlistarr/1.0")
-    ) ++ apiKey.toList.flatMap(key => List(Header.Raw(CIString("X-Api-Key"), key), Header.Raw(CIString("X-Plex-Token"), key)))
+    ) ++ apiKey.map(HttpClient.authHeader(url, _))
 
     val base    = Request[IO](method = method, uri = url).putHeaders(headers)
     val request = payload.fold(base)(base.withEntity(_))
@@ -85,13 +115,15 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
 
     IO(logger.debug(s"HTTP $method $safeUri")) >>
       client
-        .expect[Json](request)
+        .run(request)
+        .use { response =>
+          if (response.status.isSuccess) response.as[Json]
+          else
+            response.bodyText.compile.string
+              .handleError(_ => "")
+              .flatMap(body => IO.raiseError(HttpError(response.status, method, safeUri, body.take(MaxErrorBody))))
+        }
         .attempt
-        .map(_.left.map {
-          // Never surface tokens in error messages that end up in logs
-          case UnexpectedStatus(status, m, _) => UnexpectedStatus(status, m, safeUri)
-          case other                          => other
-        })
         .flatTap {
           case Left(err) => IO(logger.debug(s"HTTP $method $safeUri failed: $err"))
           case Right(_)  => IO(logger.debug(s"HTTP $method $safeUri succeeded"))

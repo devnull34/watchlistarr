@@ -9,9 +9,9 @@ nightly) and Radarr v5/v6/v7+.
 * **Sonarr v4+** removed language profiles. Watchlistarr probes `/api/v3/languageprofile` at startup; if it returns 404,
   an empty list or anything unexpected, it logs an info message and omits `languageProfileId` when adding series. On
   Sonarr v3 the first language profile is still used. No configuration change is needed.
-* New series are added with `monitored: true` and `seasonFolder: true`; new movies with `monitored: true`.
-* Deletes use `deleteFiles` plus `addImportListExclusion=false` (Sonarr) / `addImportExclusion=false` (Radarr), so a
-  deleted item is not added to the exclusion list.
+* New series are added with `monitored: true`, `seasonFolder: true`, and `seriesType` (`standard` or `anime` when routed via `sonarr.animeRootFolder`/`sonarr.animeQualityProfile`); new movies with `monitored: true`.
+* Either Sonarr or Radarr may be omitted for movies-only or TV-only setups.
+* Additional options: `plex.fullSyncInterval`, `plex.friends.include` / `exclude`, `plex.perUserTags`, `sonarr.animeRootFolder`, `sonarr.animeQualityProfile` (see `src/main/resources/config-template.yaml`).
 
 ## Docker
 

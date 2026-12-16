@@ -4,7 +4,7 @@ import cats.effect.IO
 import http.HttpClient
 import cats.effect.unsafe.implicits.global
 import io.circe.parser._
-import model.Item
+import model.{Item, Outcome}
 import org.http4s.{Method, Uri}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
@@ -47,19 +47,14 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
     val result = eitherResult.getOrElse(Set.empty)
     result.size shouldBe 76
     result.find(_.title == "The Secret Life of 4, 5 and 6 Year Olds") shouldBe Some(
-      Item(
-        "The Secret Life of 4, 5 and 6 Year Olds",
-        List("tt6620876", "tvdb://304746", "sonarr://76"),
-        "show",
-        Some(true)
-      )
+      Item("The Secret Life of 4, 5 and 6 Year Olds", List("imdb://tt6620876", "tvdb://304746"), "show")
     )
     result.find(_.title == "Maternal") shouldBe Some(
-      Item("Maternal", List("tt21636214", "tvdb://424724", "sonarr://70"), "show", Some(true))
+      Item("Maternal", List("imdb://tt21636214", "tvdb://424724"), "show")
     )
     // Check that exclusions are added
     result.find(_.title == "The Test") shouldBe Some(
-      Item("The Test", List("tvdb://372848", "sonarr://1"), "show", None)
+      Item("The Test", List("tvdb://372848"), "show")
     )
   }
 
@@ -113,7 +108,7 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
       fetchSeries(mockClient)("sonarr-api-key", Uri.unsafeFromString("http://localhost:8989"), false).value
         .unsafeRunSync()
 
-    result shouldBe Right(Set(Item("Excluded series tvdb 123", List("tvdb://123", "sonarr://4"), "show", None)))
+    result shouldBe Right(Set(Item("Excluded series tvdb 123", List("tvdb://123"), "show")))
   }
 
   it should "omit languageProfileId and send seasonFolder/monitored when adding a series to Sonarr v4+" in {
@@ -124,6 +119,7 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
       "rootFolderPath": "/tv",
       "monitored": true,
       "seasonFolder": true,
+      "seriesType": "standard",
       "tags": [5],
       "addOptions": {"monitor": "all", "searchForCutoffUnmetEpisodes": true, "searchForMissingEpisodes": true}
     }""").toOption
@@ -133,7 +129,7 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
       .returning(IO.pure(parse("{}")))
       .once()
 
-    addToSonarr(mockClient)(config(None))(testShow).unsafeRunSync() shouldBe true
+    addToSonarr(mockClient)(config(None), perUserTags = false)(testShow).unsafeRunSync() shouldBe Outcome.Done
   }
 
   it should "include languageProfileId when adding a series to Sonarr v3" in {
@@ -149,27 +145,45 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
       .returning(IO.pure(parse("{}")))
       .once()
 
-    addToSonarr(mockClient)(config(Some(1)))(testShow).unsafeRunSync() shouldBe true
+    addToSonarr(mockClient)(config(Some(1)), perUserTags = false)(testShow).unsafeRunSync() shouldBe Outcome.Done
   }
 
-  it should "delete a series using the Sonarr v3/v4 query parameters" in {
+  it should "route anime to the anime root folder and quality profile with seriesType anime" in {
     val mockClient = mock[HttpClient]
     (mockClient.httpRequest _)
-      .expects(
-        Method.DELETE,
-        Uri.unsafeFromString("http://localhost:8989/api/v3/series/76?deleteFiles=true&addImportListExclusion=false"),
-        Some("sonarr-api-key"),
-        None
-      )
-      .returning(IO.pure(Right(io.circe.Json.Null)))
+      .expects(where { (m: Method, u: Uri, _: Option[String], p: Option[io.circe.Json]) =>
+        m == Method.POST && u == Uri.unsafeFromString("http://localhost:8989/api/v3/series") && p.exists { j =>
+          val c = j.hcursor
+          c.get[String]("seriesType") == Right("anime") && c.get[String]("rootFolderPath") == Right("/anime") &&
+          c.get[Int]("qualityProfileId") == Right(9)
+        }
+      })
+      .returning(IO.pure(parse("{}")))
       .once()
 
-    deleteFromSonarr(mockClient, config(None), deleteFiles = true)(
-      Item("Test Show", List("sonarr://76"), "show", Some(true))
-    ).value.unsafeRunSync() shouldBe Right(())
+    val animeConfig = config(None).copy(sonarrAnimeRootFolder = Some("/anime"), sonarrAnimeQualityProfileId = Some(9))
+    addToSonarr(mockClient)(animeConfig, perUserTags = false)(testShow.copy(genres = List("Animation", "Anime")))
+      .unsafeRunSync() shouldBe Outcome.Done
   }
 
-  private val testShow = Item("Test Show", List("tvdb://372848"), "show", None)
+  it should "fall back to the default root folder and quality profile for anime when none are configured" in {
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(where { (_: Method, _: Uri, _: Option[String], p: Option[io.circe.Json]) =>
+        p.exists { j =>
+          val c = j.hcursor
+          c.get[String]("seriesType") == Right("anime") && c.get[String]("rootFolderPath") == Right("/tv") &&
+          c.get[Int]("qualityProfileId") == Right(2)
+        }
+      })
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    addToSonarr(mockClient)(config(None), perUserTags = false)(testShow.copy(genres = List("anime")))
+      .unsafeRunSync() shouldBe Outcome.Done
+  }
+
+  private val testShow = Item("Test Show", List("tvdb://372848"), "show")
 
   private def config(languageProfileId: Option[Int]) = configuration.SonarrConfiguration(
     sonarrBaseUrl = Uri.unsafeFromString("http://localhost:8989"),

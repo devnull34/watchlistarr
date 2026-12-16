@@ -3,6 +3,7 @@ import cats.effect.std.Random
 import cats.syntax.all._
 import configuration.{ConfigurationUtils, FileAndSystemPropertyReader}
 import http.HttpClient
+import model.Item
 import org.slf4j.LoggerFactory
 
 import java.nio.channels.ClosedChannelException
@@ -35,31 +36,31 @@ object Server extends IOApp {
             s"maxHeap=${rt.maxMemory / (1024 * 1024)}MB, cpus=${rt.availableProcessors}"
         )
       }
-      config <- ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient)
-      random <- Random.scalaUtilRandom[IO]
-      // We should be considerate with the Plex servers, so jitter the RSS interval
+      config  <- ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient)
+      _       <- Health.touch
+      random  <- Random.scalaUtilRandom[IO]
+      lastRss <- Ref.of[IO, Set[Item]](Set.empty)
+      // We should be considerate with the Plex servers: each RSS poll waits refreshInterval plus a random jitter of
+      // 0-20% of refreshInterval (e.g. 120s-144s for the default 120s)
       rssDelay = random
-        .nextLongBounded(3 * config.refreshInterval.toMillis)
+        .nextLongBounded(math.max(1L, config.refreshInterval.toMillis / 5))
         .map(jitter => config.refreshInterval + jitter.millis)
-      _ <- List[IO[Unit]](
-        repeat("Plex token ping")(PingTokenSync.run(config, httpClient), IO.pure(24.hours)),
-        repeat("Plex RSS sync")(PlexTokenSync.run(config, httpClient, runFullSync = false), rssDelay),
-        repeat("Plex delete sync")(
-          PlexTokenDeleteSync.run(config, httpClient),
-          IO.pure(config.deleteConfiguration.deleteInterval)
-        ),
-        repeat("Plex full sync")(PlexTokenSync.run(config, httpClient, runFullSync = true), IO.pure(19.minutes))
-      ).parSequence_
+      rssSync <-
+        if (config.plexConfiguration.plexWatchlistUrls.isEmpty)
+          IO(logger.info("No Plex RSS feeds available, RSS sync disabled")).as(List.empty[IO[Unit]])
+        else IO.pure(List(repeat("Plex RSS sync")(PlexTokenSync.runRss(config, httpClient, lastRss), rssDelay)))
+      _ <- (List[IO[Unit]](
+        repeat("Plex token ping")(PingTokenSync.run(config, httpClient).as(false), IO.pure(24.hours)),
+        repeat("Plex full sync")(PlexTokenSync.runFull(config, httpClient), IO.pure(config.fullSyncInterval))
+      ) ++ rssSync).parSequence_
     } yield ExitCode.Success
   }
 
-  /** Runs `task` forever with `delay` between runs.
-    *
-    * Memory-leak fix: the previous `for { _ <- task; _ <- sleep; _ <- loop() } yield ()` recursion appended a `map`
-    * continuation on every iteration, so the fiber's continuation stack grew without bound. `foreverM` is constant
-    * space. Unexpected errors are logged so one bad cycle never kills the loop (or the whole app).
+  /** Runs `task` forever with `delay` between runs, refreshing the health marker after each successful cycle.
+    * `foreverM` is constant space, and unexpected errors are logged so one bad cycle never kills the loop.
     */
-  private def repeat(name: String)(task: IO[Unit], delay: IO[FiniteDuration]): IO[Nothing] =
-    (task.handleErrorWith(err => IO(logger.error(s"$name failed unexpectedly", err))) >> delay.flatMap(IO.sleep))
-      .foreverM
+  private def repeat(name: String)(task: IO[Boolean], delay: IO[FiniteDuration]): IO[Nothing] =
+    (task
+      .flatMap(Health.touch.whenA(_))
+      .handleErrorWith(err => IO(logger.error(s"$name failed unexpectedly", err))) >> delay.flatMap(IO.sleep)).foreverM
 }

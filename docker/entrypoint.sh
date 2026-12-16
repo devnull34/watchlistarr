@@ -18,6 +18,8 @@ MAPPINGS=(
   SONARR_BYPASS_IGNORED=sonarr.bypassIgnored
   SONARR_SEASON_MONITORING=sonarr.seasonMonitoring
   SONARR_TAGS=sonarr.tags
+  SONARR_ANIME_ROOT_FOLDER=sonarr.animeRootFolder
+  SONARR_ANIME_QUALITY_PROFILE=sonarr.animeQualityProfile
   RADARR_API_KEY=radarr.apikey
   RADARR_BASE_URL=radarr.baseUrl
   RADARR_QUALITY_PROFILE=radarr.qualityProfile
@@ -29,11 +31,12 @@ MAPPINGS=(
   PLEX_WATCHLIST_URL_2=plex.watchlist2
   PLEX_TOKEN=plex.token
   SKIP_FRIEND_SYNC=plex.skipfriendsync
+  PLEX_FRIENDS_INCLUDE=plex.friends.include
+  PLEX_FRIENDS_EXCLUDE=plex.friends.exclude
+  PLEX_PER_USER_TAGS=plex.perUserTags
+  PLEX_FULL_SYNC_INTERVAL=plex.fullSyncInterval
   REFRESH_INTERVAL_SECONDS=interval.seconds
-  ALLOW_MOVIE_DELETING=delete.movie
-  ALLOW_ENDED_SHOW_DELETING=delete.endedShow
-  ALLOW_CONTINUING_SHOW_DELETING=delete.continuingShow
-  DELETE_INTERVAL_DAYS=delete.interval.days
+  HEALTHCHECK_FILE=healthcheck.file
   LOG_LEVEL=log.level
 )
 

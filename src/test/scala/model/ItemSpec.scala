@@ -87,5 +87,31 @@ class ItemSpec extends AnyFlatSpec with Matchers {
     item.getTmdbId shouldBe None
   }
 
+  "Item.isAnime" should "detect the Anime genre case-insensitively" in {
+    Item(punch, List.empty, "show", genres = List("Animation", "anime")).isAnime shouldBe true
+    Item(punch, List.empty, "show", genres = List("Animation")).isAnime shouldBe false
+  }
+
+  "Item.deduplicate" should "merge items sharing a canonical id and union their guids, genres and users" in {
+    val self   = Item("Movie", List("imdb://tt1", "tmdb://1"), "movie", genres = List("Drama"))
+    val friend = Item("Movie (2020)", List("tmdb://1"), "movie", users = Set("friend-1"))
+    val rss    = Item("Movie", List("imdb://tt1", "tvdb://9"), "movie", users = Set("friend-2"))
+    val other  = Item("Other", List("tmdb://2"), "movie")
+
+    Item.deduplicate(List(self, friend, rss, other)) shouldBe List(
+      Item("Movie", List("imdb://tt1", "tmdb://1", "tvdb://9"), "movie", List("Drama"), Set("friend-1", "friend-2")),
+      other
+    )
+  }
+
+  it should "not merge items of different categories or without canonical ids" in {
+    val movie   = Item("A", List("tvdb://1"), "movie")
+    val show    = Item("A", List("tvdb://1"), "show")
+    val noIds1  = Item("B", List("plex://x"), "movie")
+    val noIds2  = Item("B", List("plex://x"), "movie", users = Set("u"))
+
+    Item.deduplicate(List(movie, show, noIds1, noIds2)) shouldBe List(movie, show, noIds1, noIds2)
+  }
+
   private def punch: String = UUID.randomUUID().toString.take(5)
 }

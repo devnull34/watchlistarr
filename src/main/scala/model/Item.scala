@@ -1,23 +1,58 @@
 package model
 
-case class Item(title: String, guids: List[String], category: String, ended: Option[Boolean] = None) {
-  def getTvdbId: Option[Long] =
-    guids.find(_.startsWith("tvdb://")).flatMap(_.stripPrefix("tvdb://").toLongOption)
+/** A movie or show, identified by its external GUIDs (`imdb://`, `tmdb://`, `tvdb://`).
+  *
+  * @param genres
+  *   Plex genres, used for anime routing in Sonarr
+  * @param users
+  *   Plex friends (usernames) who watchlisted this item, used for per-user tags
+  */
+case class Item(
+    title: String,
+    guids: List[String],
+    category: String,
+    genres: List[String] = List.empty,
+    users: Set[String] = Set.empty
+) {
+  def getTvdbId: Option[Long] = idFor("tvdb://")
 
-  def getTmdbId: Option[Long] =
-    guids.find(_.startsWith("tmdb://")).flatMap(_.stripPrefix("tmdb://").toLongOption)
+  def getTmdbId: Option[Long] = idFor("tmdb://")
 
-  def getRadarrId: Option[Long] =
-    guids.find(_.startsWith("radarr://")).flatMap(_.stripPrefix("radarr://").toLongOption)
+  def isAnime: Boolean = genres.exists(_.equalsIgnoreCase("anime"))
 
-  def getSonarrId: Option[Long] =
-    guids.find(_.startsWith("sonarr://")).flatMap(_.stripPrefix("sonarr://").toLongOption)
+  /** External IDs that identify the same title across Plex, Sonarr and Radarr. */
+  def canonicalIds: Set[String] = guids.filter(g => Item.CanonicalPrefixes.exists(g.startsWith)).toSet
 
-  def matches(that: Any): Boolean = that match {
-    case Item(_, theirGuids, c, _) if c == this.category =>
-      theirGuids.foldLeft(false) { case (acc, guid) =>
-        acc || guids.contains(guid)
+  def matches(that: Item): Boolean = that.category == category && that.guids.exists(guids.contains)
+
+  private def idFor(prefix: String): Option[Long] =
+    guids.find(_.startsWith(prefix)).flatMap(_.stripPrefix(prefix).toLongOption)
+}
+
+object Item {
+  private val CanonicalPrefixes = List("imdb://", "tmdb://", "tvdb://")
+
+  /** Merges items of the same category that share any canonical external ID (e.g. the same movie found in the self
+    * watchlist, a friend's watchlist and an RSS feed), so it is only sent to Sonarr/Radarr once. GUIDs, genres and
+    * requesting users are unioned. Items without canonical IDs are kept as-is.
+    */
+  def deduplicate(items: Iterable[Item]): List[Item] =
+    items
+      .foldLeft(Vector.empty[Item]) { (acc, item) =>
+        val ids = item.canonicalIds
+        acc.indexWhere(other => other.category == item.category && ids.nonEmpty && other.canonicalIds.exists(ids)) match {
+          case -1 => acc :+ item
+          case i =>
+            val other = acc(i)
+            acc.updated(
+              i,
+              other.copy(
+                guids = (other.guids ++ item.guids).distinct,
+                genres = (other.genres ++ item.genres).distinct,
+                users = other.users ++ item.users
+              )
+            )
+        }
       }
-    case _ => false
-  }
+      .toList
 }

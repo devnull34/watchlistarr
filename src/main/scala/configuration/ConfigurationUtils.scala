@@ -2,7 +2,7 @@ package configuration
 
 import cats.effect.IO
 import cats.syntax.all._
-import http.{ArrClient, HttpClient}
+import http.{ArrClient, HttpClient, HttpError}
 import io.circe.generic.auto._
 import io.circe.Json
 import org.http4s.{Method, Uri}
@@ -10,140 +10,154 @@ import org.slf4j.LoggerFactory
 import plex.RssFeedGenerated
 
 import scala.concurrent.duration._
+import scala.util.Try
 
 object ConfigurationUtils {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  private val possibleLocalHosts: Seq[String] = Seq(
+  private val possibleLocalHosts: List[String] = List(
     "http://localhost",
-    "localhost",
-    "127.0.0.1",
-    "http://host.docker.internal",
-    "host.docker.internal"
+    "http://127.0.0.1",
+    "http://host.docker.internal"
   )
 
-  def create(configReader: ConfigurationReader, client: HttpClient): IO[Configuration] = {
+  /** Backoff used while Sonarr/Radarr are still starting up (e.g. all containers started together): ~3 minutes total. */
+  val DefaultStartupRetryDelays: List[FiniteDuration] = List(5.seconds, 10.seconds, 20.seconds, 30.seconds, 60.seconds, 60.seconds)
+
+  val DefaultFullSyncInterval: FiniteDuration = 19.minutes
+
+  def create(
+      configReader: ConfigurationReader,
+      client: HttpClient,
+      startupRetryDelays: List[FiniteDuration] = DefaultStartupRetryDelays
+  ): IO[Configuration] = {
+    def opt(key: String): Option[String] = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
+    def bool(key: String): Boolean       = opt(key).flatMap(_.toBooleanOption).getOrElse(false)
+
+    val sonarrApiKey = opt(Keys.sonarrApiKey)
+    val radarrApiKey = opt(Keys.radarrApiKey)
+
     val config = for {
-      sonarrConfig <- getSonarrConfig(configReader, client)
-      refreshInterval = configReader.getConfigOption(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds
-      (sonarrBaseUrl, sonarrApiKey, sonarrQualityProfileId, sonarrRootFolder, sonarrLanguageProfileId, sonarrTagIds) =
-        sonarrConfig
-      sonarrBypassIgnored    = configReader.getConfigOption(Keys.sonarrBypassIgnored).exists(_.toBoolean)
-      sonarrSeasonMonitoring = configReader.getConfigOption(Keys.sonarrSeasonMonitoring).getOrElse("all")
-      radarrConfig <- getRadarrConfig(configReader, client)
-      (radarrBaseUrl, radarrApiKey, radarrQualityProfileId, radarrRootFolder, radarrTagIds, radarrAvailability) = radarrConfig
-      radarrBypassIgnored = configReader.getConfigOption(Keys.radarrBypassIgnored).exists(_.toBoolean)
-      plexTokens          = getPlexTokens(configReader)
-      skipFriendSync = configReader.getConfigOption(Keys.skipFriendSync).flatMap(_.toBooleanOption).getOrElse(false)
+      _ <- IO.raiseError(
+        new IllegalArgumentException(
+          "Neither a Sonarr nor a Radarr API key is configured, at least one of them is required"
+        )
+      ).whenA(sonarrApiKey.isEmpty && radarrApiKey.isEmpty)
+      sonarr <- sonarrApiKey.traverse(getSonarrConfig(configReader, client, startupRetryDelays))
+      _      <- IO(logger.info("No Sonarr API key configured, shows will not be synced")).whenA(sonarr.isEmpty)
+      radarr <- radarrApiKey.traverse(getRadarrConfig(configReader, client, startupRetryDelays))
+      _      <- IO(logger.info("No Radarr API key configured, movies will not be synced")).whenA(radarr.isEmpty)
+      refreshInterval = opt(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds
+      plexTokens      = parseList(opt(Keys.plexToken))
+      _ <- IO(logger.warn("Missing plex token")).whenA(plexTokens.isEmpty)
+      skipFriendSync = bool(Keys.skipFriendSync)
       plexWatchlistUrls <- getPlexWatchlistUrls(client)(configReader, plexTokens, skipFriendSync)
-      deleteMovies     = configReader.getConfigOption(Keys.deleteMovies).flatMap(_.toBooleanOption).getOrElse(false)
-      deleteEndedShows = configReader.getConfigOption(Keys.deleteEndedShow).flatMap(_.toBooleanOption).getOrElse(false)
-      deleteContinuingShows = configReader
-        .getConfigOption(Keys.deleteContinuingShow)
-        .flatMap(_.toBooleanOption)
-        .getOrElse(false)
-      deleteInterval = configReader.getConfigOption(Keys.deleteIntervalDays).flatMap(_.toIntOption).getOrElse(7).days
-      deleteFiles    = configReader.getConfigOption(Keys.deleteFiles).flatMap(_.toBooleanOption).getOrElse(true)
-      hasPlexPass    = plexWatchlistUrls.nonEmpty
     } yield Configuration(
-      if (hasPlexPass) refreshInterval else 19.minutes,
-      SonarrConfiguration(
-        sonarrBaseUrl,
-        sonarrApiKey,
-        sonarrQualityProfileId,
-        sonarrRootFolder,
-        sonarrBypassIgnored,
-        sonarrSeasonMonitoring,
-        sonarrLanguageProfileId,
-        sonarrTagIds
-      ),
-      RadarrConfiguration(
-        radarrBaseUrl,
-        radarrApiKey,
-        radarrQualityProfileId,
-        radarrAvailability,
-        radarrRootFolder,
-        radarrBypassIgnored,
-        radarrTagIds
-      ),
+      refreshInterval,
+      parseFullSyncInterval(opt(Keys.fullSyncInterval)),
+      sonarr,
+      radarr,
       PlexConfiguration(
         plexWatchlistUrls,
         plexTokens,
         skipFriendSync,
-        hasPlexPass
-      ),
-      DeleteConfiguration(
-        deleteMovies,
-        deleteEndedShows,
-        deleteContinuingShows,
-        deleteInterval,
-        deleteFiles
+        friendsInclude = parseList(opt(Keys.friendsInclude)),
+        friendsExclude = parseList(opt(Keys.friendsExclude)),
+        perUserTags = bool(Keys.perUserTags)
       )
     )
 
-    config.map { c =>
-      logger.info(ConfigurationRedactor.redactToString(c))
-      c
-    }
+    config.flatTap(c => IO(logger.info(ConfigurationRedactor.redactToString(c))))
   }
 
-  private def findCorrectUrl(client: HttpClient)(urls: Seq[String], apiKey: String): IO[Uri] =
-    urls match {
-      case Seq(url) =>
-        // We've reached the end of the list, let's skip the check and just pretend this is the good one
-        // We'll error later if it isn't
-        IO.pure(Uri.unsafeFromString(url))
-      case head :: tail =>
-        Uri.fromString(head).toOption match {
-          case Some(url) =>
-            val maybeResponse = toArr(client)(url, apiKey, "health")
+  /** Comma-separated (or YAML list) value, trimmed, empty entries dropped. */
+  private def parseList(raw: Option[String]): Set[String] =
+    raw.toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty).toSet
 
-            maybeResponse.flatMap {
-              case Right(_) =>
-                IO.pure(url)
-              case Left(_) =>
-                findCorrectUrl(client)(tail, apiKey)
-            }
+  /** Plain number = minutes, otherwise a Scala duration such as `1 hour` or `45min`. Minimum 1 minute. */
+  private[configuration] def parseFullSyncInterval(raw: Option[String]): FiniteDuration =
+    raw.map { value =>
+      value.toLongOption
+        .map(_.minutes)
+        .orElse(Try(Duration(value)).toOption.collect { case d: FiniteDuration => d }) match {
+        case Some(d) if d >= 1.minute => d
+        case Some(d) =>
+          logger.warn(s"Full sync interval $d is too short, using 1 minute")
+          1.minute
+        case None =>
+          logger.warn(s"Unable to parse full sync interval '$value', using $DefaultFullSyncInterval")
+          DefaultFullSyncInterval
+      }
+    }.getOrElse(DefaultFullSyncInterval)
 
-          case None =>
-            findCorrectUrl(client)(tail, apiKey)
+  /** Configured URL first (with `http://` added only when no scheme is given), then common local defaults. */
+  private[configuration] def candidateUrls(configured: Option[String], port: Int): List[Uri] = {
+    val fromConfig = configured.map(_.trim).filter(_.nonEmpty).map { raw =>
+      val lower      = raw.toLowerCase
+      val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) raw else s"http://$raw"
+      Uri.fromString(withScheme.stripSuffix("/")).getOrElse(throwError(s"Invalid base URL: $raw"))
+    }
+    (fromConfig.toList ++ possibleLocalHosts.map(h => Uri.unsafeFromString(s"$h:$port"))).distinct
+  }
+
+  /** Probes the candidate URLs' `/health` endpoint, retrying with backoff while none of them answers (the *arr app may
+    * still be starting). Any HTTP response, including 401 for a wrong API key, counts as reachable so configuration
+    * errors are reported immediately. Falls back to the first candidate once retries are exhausted.
+    */
+  private def findCorrectUrl(client: HttpClient, app: String)(
+      urls: List[Uri],
+      apiKey: String,
+      retryDelays: List[FiniteDuration]
+  ): IO[Uri] = {
+    def firstReachable(remaining: List[Uri]): IO[Option[Uri]] = remaining match {
+      case Nil => IO.pure(None)
+      case url :: tail =>
+        toArr(client)(url, apiKey, "health").flatMap {
+          case Right(_) | Left(HttpError(_, _, _, _)) => IO.pure(Some(url))
+          case Left(_)                                => firstReachable(tail)
         }
     }
 
-  private def getSonarrConfig(
-      configReader: ConfigurationReader,
-      client: HttpClient
-  ): IO[(Uri, String, Int, String, Option[Int], Set[Int])] = {
-    val apiKey = configReader.getConfigOption(Keys.sonarrApiKey).getOrElse(throwError("Unable to find sonarr API key"))
-    val configuredUrl = configReader.getConfigOption(Keys.sonarrBaseUrl)
-    val possibleUrls: Seq[String] =
-      configuredUrl.map("http://" + _).toSeq ++ configuredUrl.toSeq ++ possibleLocalHosts.map(_ + ":8989")
+    firstReachable(urls).flatMap {
+      case Some(url) => IO.pure(url)
+      case None =>
+        retryDelays match {
+          case delay :: rest =>
+            IO(logger.warn(s"$app is not reachable yet (tried ${urls.mkString(", ")}), retrying in $delay")) >>
+              IO.sleep(delay) >> findCorrectUrl(client, app)(urls, apiKey, rest)
+          case Nil =>
+            IO(logger.warn(s"$app is not reachable, giving up probing and using ${urls.head}")).as(urls.head)
+        }
+    }
+  }
+
+  private def getSonarrConfig(configReader: ConfigurationReader, client: HttpClient, retryDelays: List[FiniteDuration])(
+      apiKey: String
+  ): IO[SonarrConfiguration] = {
+    def opt(key: String) = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
+    val urls             = candidateUrls(opt(Keys.sonarrBaseUrl), 8989)
 
     for {
-      url <- findCorrectUrl(client)(possibleUrls, apiKey)
-      rootFolder <- toArr(client)(url, apiKey, "rootFolder").map {
-        case Right(res) =>
-          logger.info("Successfully connected to Sonarr")
-          val allRootFolders = res.as[List[RootFolder]].getOrElse(List.empty)
-          selectRootFolder(allRootFolders, configReader.getConfigOption(Keys.sonarrRootFolder))
-        case Left(err) =>
-          throwError(s"Unable to connect to Sonarr at $url, with error $err")
-      }
-      qualityProfileId <- toArr(client)(url, apiKey, "qualityprofile").map {
-        case Right(res) =>
-          val allQualityProfiles   = res.as[List[QualityProfile]].getOrElse(List.empty)
-          val chosenQualityProfile = configReader.getConfigOption(Keys.sonarrQualityProfile)
-          getQualityProfileId(allQualityProfiles, chosenQualityProfile)
-        case Left(err) =>
-          throwError(s"Unable to connect to Sonarr at $url, with error $err")
-      }
+      url         <- findCorrectUrl(client, "Sonarr")(urls, apiKey, retryDelays)
+      rootFolders <- fetchList[RootFolder](client, "Sonarr")(url, apiKey, "rootFolder")
+      _           <- IO(logger.info(s"Successfully connected to Sonarr at $url"))
+      profiles    <- fetchList[QualityProfile](client, "Sonarr")(url, apiKey, "qualityprofile")
       languageProfileId <- getSonarrLanguageProfileId(client)(url, apiKey)
-      tagIds <- configReader
-        .getConfigOption(Keys.sonarrTags)
-        .map(getTagIdsFromConfig(client, url, apiKey))
-        .getOrElse(IO.pure(Set.empty[Int]))
-    } yield (url, apiKey, qualityProfileId, rootFolder, languageProfileId, tagIds)
+      tagIds            <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.sonarrTags)).map(_.toLowerCase))
+    } yield SonarrConfiguration(
+      url,
+      apiKey,
+      getQualityProfileId(profiles, opt(Keys.sonarrQualityProfile), "Sonarr"),
+      selectRootFolder(rootFolders, opt(Keys.sonarrRootFolder)),
+      opt(Keys.sonarrBypassIgnored).exists(_.toBooleanOption.contains(true)),
+      opt(Keys.sonarrSeasonMonitoring).getOrElse("all"),
+      languageProfileId,
+      tagIds,
+      sonarrAnimeRootFolder = opt(Keys.sonarrAnimeRootFolder).map(path => selectRootFolder(rootFolders, Some(path))),
+      sonarrAnimeQualityProfileId =
+        opt(Keys.sonarrAnimeQualityProfile).map(name => getQualityProfileId(profiles, Some(name), "Sonarr (anime)"))
+    )
   }
 
   /** Sonarr v3 requires a `languageProfileId` when adding a series. Sonarr v4+ removed language profiles (languages
@@ -167,78 +181,58 @@ object ConfigurationUtils {
         None
     }
 
-  private def getRadarrConfig(
-      configReader: ConfigurationReader,
-      client: HttpClient
-  ): IO[(Uri, String, Int, String, Set[Int], Option[String])] = {
-    val apiKey = configReader.getConfigOption(Keys.radarrApiKey).getOrElse(throwError("Unable to find radarr API key"))
-    val configuredUrl = configReader.getConfigOption(Keys.radarrBaseUrl)
-    val possibleUrls: Seq[String] =
-      configuredUrl.map("http://" + _).toSeq ++ configuredUrl.toSeq ++ possibleLocalHosts.map(_ + ":7878")
+  private def getRadarrConfig(configReader: ConfigurationReader, client: HttpClient, retryDelays: List[FiniteDuration])(
+      apiKey: String
+  ): IO[RadarrConfiguration] = {
+    def opt(key: String) = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
+    val urls             = candidateUrls(opt(Keys.radarrBaseUrl), 7878)
 
     for {
-      url <- findCorrectUrl(client)(possibleUrls, apiKey)
-      rootFolder <- toArr(client)(url, apiKey, "rootFolder").map {
-        case Right(res) =>
-          logger.info("Successfully connected to Radarr")
-          val allRootFolders = res.as[List[RootFolder]].getOrElse(List.empty)
-          selectRootFolder(allRootFolders, configReader.getConfigOption(Keys.radarrRootFolder))
-        case Left(err) =>
-          throwError(s"Unable to connect to Radarr at $url, with error $err")
-      }
-      qualityProfileId <- toArr(client)(url, apiKey, "qualityprofile").map {
-        case Right(res) =>
-          val allQualityProfiles   = res.as[List[QualityProfile]].getOrElse(List.empty)
-          val chosenQualityProfile = configReader.getConfigOption(Keys.radarrQualityProfile)
-          getQualityProfileId(allQualityProfiles, chosenQualityProfile)
-        case Left(err) =>
-          throwError(s"Unable to connect to Radarr at $url, with error $err")
-      }
-      tagIds <- configReader
-        .getConfigOption(Keys.radarrTags)
-        .map(getTagIdsFromConfig(client, url, apiKey))
-        .getOrElse(IO.pure(Set.empty[Int]))
-      availability = configReader.getConfigOption(Keys.radarrAvailability).map(_.trim).filter(_.nonEmpty)
-    } yield (url, apiKey, qualityProfileId, rootFolder, tagIds, availability)
+      url         <- findCorrectUrl(client, "Radarr")(urls, apiKey, retryDelays)
+      rootFolders <- fetchList[RootFolder](client, "Radarr")(url, apiKey, "rootFolder")
+      _           <- IO(logger.info(s"Successfully connected to Radarr at $url"))
+      profiles    <- fetchList[QualityProfile](client, "Radarr")(url, apiKey, "qualityprofile")
+      tagIds      <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.radarrTags)).map(_.toLowerCase))
+    } yield RadarrConfiguration(
+      url,
+      apiKey,
+      getQualityProfileId(profiles, opt(Keys.radarrQualityProfile), "Radarr"),
+      opt(Keys.radarrAvailability),
+      selectRootFolder(rootFolders, opt(Keys.radarrRootFolder)),
+      opt(Keys.radarrBypassIgnored).exists(_.toBooleanOption.contains(true)),
+      tagIds
+    )
   }
 
-  private def getTagIdsFromConfig(client: HttpClient, url: Uri, apiKey: String)(tags: String): IO[Set[Int]] = {
-    val tagsSplit = tags.split(',').map(_.trim).toSet
+  private def fetchList[T: io.circe.Decoder](client: HttpClient, app: String)(
+      url: Uri,
+      apiKey: String,
+      endpoint: String
+  ): IO[List[T]] =
+    toArr(client)(url, apiKey, endpoint).map {
+      case Right(res) => res.as[List[T]].getOrElse(List.empty)
+      case Left(err)  => throwError(s"Unable to connect to $app at $url, with error $err")
+    }
 
-    tagsSplit
-      .map { tagName =>
-        val json = Json.obj(("label", Json.fromString(tagName.toLowerCase)))
-        logger.info(s"Fetching information for tag: $tagName")
-        toArr(client)(url, apiKey, "tag", Some(json)).map {
-          case Left(err) =>
-            logger.warn(s"Attempted to set a tag in an Arr app but got the error: $err")
-            None
-          case Right(result) =>
-            result.hcursor.get[Int]("id").toOption
-        }
-      }
-      .toList
-      .sequence
-      .map(_.flatten.toSet)
-  }
-
-  private def getQualityProfileId(allProfiles: List[QualityProfile], maybeEnvVariable: Option[String]): Int =
-    (allProfiles, maybeEnvVariable) match {
+  /** A configured profile name must always match (case-insensitive), even when only one profile exists. Without a
+    * configured name the first profile is used.
+    */
+  private def getQualityProfileId(allProfiles: List[QualityProfile], requested: Option[String], app: String): Int =
+    (allProfiles, requested) match {
       case (Nil, _) =>
-        throwError("Could not find any quality profiles defined, check your Sonarr/Radarr settings")
-      case (List(one), _) =>
-        logger.debug(s"Only one quality profile defined: ${one.name}")
-        one.id
-      case (_, None) =>
-        logger.debug("Multiple quality profiles found, selecting the first one in the list.")
-        allProfiles.head.id
+        throwError(s"Could not find any quality profiles defined, check your $app settings")
       case (_, Some(profileName)) =>
         allProfiles
-          .find(_.name.toLowerCase == profileName.toLowerCase)
+          .find(_.name.equalsIgnoreCase(profileName))
           .map(_.id)
           .getOrElse(
-            throwError(s"Unable to find quality profile $profileName. Possible values are $allProfiles")
+            throwError(
+              s"Unable to find $app quality profile '$profileName'. Possible values are ${allProfiles.map(_.name).mkString(", ")}"
+            )
           )
+      case (first :: _, None) =>
+        logger.debug(s"No $app quality profile configured, using the first one: ${first.name}")
+        first.id
     }
 
   private def selectRootFolder(allRootFolders: List[RootFolder], maybeEnvVariable: Option[String]): String =
@@ -271,71 +265,38 @@ object ConfigurationUtils {
   private def getPlexWatchlistUrls(
       client: HttpClient
   )(configReader: ConfigurationReader, tokens: Set[String], skipFriendSync: Boolean): IO[Set[Uri]] = {
-    val watchlistsFromConfigDeprecated = Set(
-      configReader.getConfigOption(Keys.plexWatchlist1),
-      configReader.getConfigOption(Keys.plexWatchlist2)
-    ).collect { case Some(url) =>
-      url
+    val watchlistsFromConfigDeprecated =
+      List(Keys.plexWatchlist1, Keys.plexWatchlist2).flatMap(configReader.getConfigOption).map(_.trim).filter(_.nonEmpty)
+
+    val watchlistsFromToken = tokens.toList.flatTraverse { token =>
+      for {
+        self    <- getRssFromPlexToken(client)(token, "watchlist")
+        friends <- if (skipFriendSync) IO.pure(None) else getRssFromPlexToken(client)(token, "friendsWatchlist")
+      } yield List(self, friends).flatten
     }
 
-    val watchlistsFromTokenIo = tokens
-      .map { token =>
-        for {
-          selfWatchlist <- getRssFromPlexToken(client)(token, "watchlist")
-          _ = logger.info(s"Generated watchlist RSS feed for self: $selfWatchlist")
-          otherWatchlist <-
-            if (skipFriendSync)
-              IO.pure(None)
-            else {
-              getRssFromPlexToken(client)(token, "friendsWatchlist")
-            }
-          _ = logger.info(s"Generated watchlist RSS feed for friends: $otherWatchlist")
-        } yield Set(selfWatchlist, otherWatchlist).collect { case Some(url) =>
-          url
-        }
-      }
-      .toList
-      .sequence
-      .map(_.flatten)
-
-    watchlistsFromTokenIo.map { watchlistsFromToken =>
-      (watchlistsFromConfigDeprecated ++ watchlistsFromToken).toList match {
+    watchlistsFromToken.map { fromToken =>
+      (watchlistsFromConfigDeprecated ++ fromToken).distinct match {
         case Nil =>
           logger.warn("Missing RSS URL. Are you an active Plex Pass user?")
-          logger.warn("Real-time RSS sync disabled")
+          logger.warn("Real-time RSS sync disabled, relying on the periodic full sync")
           Set.empty
-        case other =>
-          other.map(toPlexUri).toSet
+        case urls =>
+          logger.info(s"Using ${urls.size} Plex RSS feed(s) for real-time sync")
+          urls.map(toPlexUri).toSet
       }
     }
   }
 
-  private def getPlexTokens(configReader: ConfigurationReader): Set[String] =
-    configReader.getConfigOption(Keys.plexToken) match {
-      case Some(rawToken) =>
-        rawToken.split(',').toSet
-      case None =>
-        logger.warn("Missing plex token")
-        Set.empty
-    }
-
   private def toPlexUri(url: String): Uri = {
-    val supportedHosts = List(
-      "rss.plex.tv"
-    ).map(Uri.Host.unsafeFromString)
+    val supportedHosts = List("rss.plex.tv").map(Uri.Host.unsafeFromString)
 
-    val rawUri = Uri
-      .fromString(url)
-      .getOrElse(
-        throwError(s"Plex watchlist $url is not a valid uri")
-      )
+    val rawUri = Uri.fromString(url).getOrElse(throwError("A configured Plex watchlist is not a valid uri"))
 
-    val host = rawUri.host.getOrElse(
-      throwError(s"Plex watchlist host not found in $rawUri")
-    )
+    val host = rawUri.host.getOrElse(throwError(s"Plex watchlist host not found in ${HttpClient.redact(rawUri)}"))
 
     if (!supportedHosts.contains(host))
-      throwError(s"Unsupported Uri host on watchlist: ${rawUri.host}. Accepted hosts: $supportedHosts")
+      throwError(s"Unsupported Uri host on watchlist: $host. Accepted hosts: $supportedHosts")
 
     rawUri
   }
@@ -345,15 +306,8 @@ object ConfigurationUtils {
     throw new IllegalArgumentException(message)
   }
 
-  private def toArr(
-      client: HttpClient
-  )(baseUrl: Uri, apiKey: String, endpoint: String, payload: Option[Json] = None): IO[Either[Throwable, Json]] =
-    client.httpRequest(
-      if (payload.isDefined) Method.POST else Method.GET,
-      ArrClient.apiUri(baseUrl, endpoint),
-      Some(apiKey),
-      payload
-    )
+  private def toArr(client: HttpClient)(baseUrl: Uri, apiKey: String, endpoint: String): IO[Either[Throwable, Json]] =
+    IO.defer(client.httpRequest(Method.GET, ArrClient.apiUri(baseUrl, endpoint), Some(apiKey)))
 
   private def getRssFromPlexToken(client: HttpClient)(token: String, rssType: String): IO[Option[String]] = {
     val url = Uri
@@ -365,18 +319,18 @@ object ConfigurationUtils {
 
     client.httpRequest(Method.POST, url, None, Some(body)).map {
       case Left(err) =>
-        logger.warn(s"Unable to generate an RSS feed: $err")
+        logger.warn(s"Unable to generate an RSS feed ($rssType): $err")
         None
       case Right(json) =>
-        logger.debug("Got a result from Plex when generating RSS feed, attempting to decode")
         json.as[RssFeedGenerated].map(_.RSSInfo.headOption.map(_.url)) match {
           case Left(err) =>
-            logger.warn(s"Unable to decode RSS generation response: $err, returning None instead")
+            logger.warn(s"Unable to decode RSS generation response ($rssType): $err")
             None
           case Right(url) =>
+            // The feed URL is a secret, never log it
+            url.foreach(_ => logger.info(s"Generated Plex RSS feed ($rssType)"))
             url
         }
     }
   }
-
 }

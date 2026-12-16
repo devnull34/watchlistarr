@@ -1,73 +1,181 @@
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import cats.effect.unsafe.implicits.global
-import configuration.{Configuration, DeleteConfiguration, PlexConfiguration, RadarrConfiguration, SonarrConfiguration}
-import http.HttpClient
+import configuration.{Configuration, PlexConfiguration, RadarrConfiguration, SonarrConfiguration}
+import http.{HttpClient, HttpError}
+import io.circe.Json
 import io.circe.parser._
-import io.circe.generic.auto._
-import io.circe.syntax.EncoderOps
-import model.GraphQLQuery
-import org.http4s.{Method, Uri}
+import model.Item
+import org.http4s.{Method, Status, Uri}
 import org.scalamock.scalatest.MockFactory
+import org.scalatest.BeforeAndAfterEach
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import scala.concurrent.duration.DurationInt
 import scala.io.Source
 
-class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
-  "PlexTokenSync.run" should "do a single sync with all required fields provided" in {
+class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory with BeforeAndAfterEach {
 
-    val mockHttpClient = mock[HttpClient]
-    val config         = createConfiguration(plexTokens = Set("plex-token"))
-    defaultPlexMock(mockHttpClient)
-    defaultRadarrMock(mockHttpClient)
-    defaultSonarrMock(mockHttpClient)
+  override def beforeEach(): Unit = PlexTokenSync.clearMetadataCache()
 
-    val sync: Unit = PlexTokenSync.run(config, mockHttpClient, runFullSync = true).unsafeRunSync()
+  private val radarrMovies = Uri.unsafeFromString("https://localhost:7878/api/v3/movie")
+  private val radarrTags   = Uri.unsafeFromString("https://localhost:7878/api/v3/tag")
+  private val rssUrl       = Uri.unsafeFromString("https://rss.plex.tv/feed")
 
-    sync shouldBe ()
+  "PlexTokenSync.runFull" should "deduplicate self + friends watchlists and add each movie only once" in {
+    val client = mock[HttpClient]
+    defaultPlexMock(client)
+    defaultRadarrLibraryMock(client)
+    defaultSonarrLibraryMock(client)
+    (client.httpRequest _)
+      .expects(where { (method: Method, uri: Uri, key: Option[String], payload: Option[Json]) =>
+        method == Method.POST && uri == radarrMovies && key.contains("radarr-api-key") &&
+        payload.exists(p => p.hcursor.get[Long]("tmdbId") == Right(1151534L) && p.hcursor.get[List[Int]]("tags") == Right(List(2)))
+      })
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    PlexTokenSync.runFull(createConfiguration(), client).unsafeRunSync() shouldBe true
   }
 
-  private def createConfiguration(
-      plexTokens: Set[String]
-  ): Configuration = Configuration(
+  it should "tag movies with the usernames of the friends who watchlisted them when perUserTags is enabled" in {
+    val client = mock[HttpClient]
+    defaultPlexMock(client)
+    defaultRadarrLibraryMock(client)
+    defaultSonarrLibraryMock(client)
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, _: Option[String], _: Option[Json]) => m == Method.POST && u == radarrTags })
+      .onCall { (_: Method, _: Uri, _: Option[String], payload: Option[Json]) =>
+        val label = payload.flatMap(_.hcursor.get[String]("label").toOption)
+        IO.pure(Right(Json.obj("id" -> Json.fromInt(if (label.contains("friend-1")) 10 else 11))))
+      }
+      .twice()
+    (client.httpRequest _)
+      .expects(where { (method: Method, uri: Uri, _: Option[String], payload: Option[Json]) =>
+        method == Method.POST && uri == radarrMovies &&
+        payload.exists(_.hcursor.get[List[Int]]("tags") == Right(List(2, 10, 11)))
+      })
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    val config = createConfiguration()
+    PlexTokenSync
+      .runFull(config.copy(plexConfiguration = config.plexConfiguration.copy(perUserTags = true)), client)
+      .unsafeRunSync() shouldBe true
+  }
+
+  it should "skip shows without touching Sonarr when only Radarr is configured" in {
+    val client = mock[HttpClient]
+    defaultPlexMock(client)
+    defaultRadarrLibraryMock(client)
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, _: Option[String], _: Option[Json]) => m == Method.POST && u == radarrMovies })
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    PlexTokenSync.runFull(createConfiguration().copy(sonarrConfiguration = None), client).unsafeRunSync() shouldBe true
+  }
+
+  it should "treat a Radarr 'already been added' response as present" in {
+    val client = mock[HttpClient]
+    defaultPlexMock(client)
+    defaultRadarrLibraryMock(client)
+    defaultSonarrLibraryMock(client)
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, _: Option[String], _: Option[Json]) => m == Method.POST && u == radarrMovies })
+      .returning(
+        IO.pure(
+          Left(HttpError(Status.BadRequest, Method.POST, radarrMovies, """[{"errorMessage":"This movie has already been added"}]"""))
+        )
+      )
+      .once()
+
+    PlexTokenSync.runFull(createConfiguration(), client).unsafeRunSync() shouldBe true
+  }
+
+  "PlexTokenSync.runRss" should "skip downloading the libraries when the RSS feed is empty" in {
+    val client = mock[HttpClient]
+    rssMock(client, """{"items": []}""")
+
+    val previous = Ref.unsafe[IO, Set[Item]](Set.empty)
+    PlexTokenSync.runRss(createConfiguration(), client, previous).unsafeRunSync() shouldBe true
+  }
+
+  it should "add new RSS items once, then skip the libraries while the feed is unchanged" in {
+    val client = mock[HttpClient]
+    rssMock(client, """{"items": [{"title": "Movie A", "guids": ["imdb://tt1", "tmdb://101"], "category": "movie"}]}""")
+      .twice()
+    (client.httpRequest _)
+      .expects(Method.GET, radarrMovies, Some("radarr-api-key"), None)
+      .returning(IO.pure(parse("[]")))
+      .once()
+    (client.httpRequest _)
+      .expects(Method.GET, Uri.unsafeFromString("https://localhost:7878/api/v3/exclusions"), Some("radarr-api-key"), None)
+      .returning(IO.pure(parse("[]")))
+      .once()
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, _: Option[String], p: Option[Json]) =>
+        m == Method.POST && u == radarrMovies && p.exists(_.hcursor.get[Long]("tmdbId") == Right(101L))
+      })
+      .returning(IO.pure(parse("{}")))
+      .once()
+
+    val previous = Ref.unsafe[IO, Set[Item]](Set.empty)
+    val config   = createConfiguration()
+    PlexTokenSync.runRss(config, client, previous).unsafeRunSync() shouldBe true
+    PlexTokenSync.runRss(config, client, previous).unsafeRunSync() shouldBe true
+    previous.get.unsafeRunSync().map(_.title) shouldBe Set("Movie A")
+  }
+
+  private def createConfiguration(): Configuration = Configuration(
     refreshInterval = 10.seconds,
-    SonarrConfiguration(
-      sonarrBaseUrl = Uri.unsafeFromString("https://localhost:8989"),
-      sonarrApiKey = "sonarr-api-key",
-      sonarrQualityProfileId = 0,
-      sonarrRootFolder = "/root/",
-      sonarrBypassIgnored = false,
-      sonarrSeasonMonitoring = "all",
-      sonarrLanguageProfileId = None,
-      sonarrTagIds = Set(1)
+    fullSyncInterval = 19.minutes,
+    Some(
+      SonarrConfiguration(
+        sonarrBaseUrl = Uri.unsafeFromString("https://localhost:8989"),
+        sonarrApiKey = "sonarr-api-key",
+        sonarrQualityProfileId = 0,
+        sonarrRootFolder = "/root/",
+        sonarrBypassIgnored = false,
+        sonarrSeasonMonitoring = "all",
+        sonarrLanguageProfileId = None,
+        sonarrTagIds = Set(1)
+      )
     ),
-    RadarrConfiguration(
-      radarrBaseUrl = Uri.unsafeFromString("https://localhost:7878"),
-      radarrApiKey = "radarr-api-key",
-      radarrQualityProfileId = 1,
-      radarrAvailability = None,
-      radarrRootFolder = "/root/",
-      radarrBypassIgnored = false,
-      radarrTagIds = Set(2)
+    Some(
+      RadarrConfiguration(
+        radarrBaseUrl = Uri.unsafeFromString("https://localhost:7878"),
+        radarrApiKey = "radarr-api-key",
+        radarrQualityProfileId = 1,
+        radarrAvailability = None,
+        radarrRootFolder = "/root/",
+        radarrBypassIgnored = false,
+        radarrTagIds = Set(2)
+      )
     ),
-    PlexConfiguration(
-      plexWatchlistUrls = Set(),
-      plexTokens = plexTokens,
-      skipFriendSync = false,
-      hasPlexPass = true
-    ),
-    DeleteConfiguration(
-      movieDeleting = false,
-      endedShowDeleting = false,
-      continuingShowDeleting = false,
-      deleteInterval = 7.days,
-      deleteFiles = true
-    )
+    PlexConfiguration(plexWatchlistUrls = Set(rssUrl), plexTokens = Set("plex-token"), skipFriendSync = false)
   )
 
-  private def defaultPlexMock(httpClient: HttpClient): HttpClient = {
-    (httpClient.httpRequest _)
+  private def resource(name: String) = parse(Source.fromResource(name).getLines().mkString("\n"))
+
+  private def rssMock(client: HttpClient, body: String) =
+    (client.httpRequest _)
+      .expects(Method.GET, rssUrl.withQueryParam("format", "json"), None, None)
+      .returning(IO.pure(parse(body)))
+
+  private def metadataMock(client: HttpClient, id: String, file: String): Unit =
+    (client.httpRequest _)
+      .expects(
+        Method.GET,
+        Uri.unsafeFromString(s"https://discover.provider.plex.tv/library/metadata/$id?X-Plex-Token=plex-token"),
+        None,
+        None
+      )
+      .returning(IO.pure(resource(file)))
+      .once()
+
+  private def defaultPlexMock(client: HttpClient): Unit = {
+    (client.httpRequest _)
       .expects(
         Method.GET,
         Uri.unsafeFromString(
@@ -76,202 +184,60 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory {
         None,
         None
       )
-      .returning(IO.pure(parse(Source.fromResource("self-watchlist-from-token.json").getLines().mkString("\n"))))
+      .returning(IO.pure(resource("self-watchlist-from-token.json")))
       .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/metadata/5df46a38237002001dce338d?X-Plex-Token=plex-token"
-        ),
-        None,
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("single-item-plex-metadata.json").getLines().mkString("\n"))))
+    metadataMock(client, "5df46a38237002001dce338d", "single-item-plex-metadata.json")
+    metadataMock(client, "617d3ab142705b2183b1b20b", "single-item-plex-metadata2.json")
+    // Friends: both friends watchlisted the same two movies; metadata is fetched once thanks to the cache
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, k: Option[String], p: Option[Json]) =>
+        m == Method.POST && u == Uri.unsafeFromString("https://community.plex.tv/api") && k.contains("plex-token") &&
+        p.exists(_.noSpaces.contains("GetAllFriends"))
+      })
+      .returning(IO.pure(resource("plex-get-all-friends.json")))
       .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/metadata/617d3ab142705b2183b1b20b?X-Plex-Token=plex-token"
-        ),
-        None,
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("single-item-plex-metadata2.json").getLines().mkString("\n"))))
-      .once()
-    val query = GraphQLQuery("""query GetAllFriends {
-        |        allFriendsV2 {
-        |          user {
-        |            id
-        |            username
-        |          }
-        |        }
-        |      }""".stripMargin)
-    (httpClient.httpRequest _)
-      .expects(
-        Method.POST,
-        Uri.unsafeFromString("https://community.plex.tv/api"),
-        Some("plex-token"),
-        Some(query.asJson)
-      )
-      .returning(IO.pure(parse(Source.fromResource("plex-get-all-friends.json").getLines().mkString("\n"))))
-      .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.POST,
-        Uri.unsafeFromString("https://community.plex.tv/api"),
-        Some("plex-token"),
-        *
-      )
-      .returning(IO.pure(parse(Source.fromResource("plex-get-watchlist-from-friend.json").getLines().mkString("\n"))))
+    (client.httpRequest _)
+      .expects(where { (m: Method, u: Uri, k: Option[String], p: Option[Json]) =>
+        m == Method.POST && u == Uri.unsafeFromString("https://community.plex.tv/api") && k.contains("plex-token") &&
+        p.exists(_.noSpaces.contains("GetWatchlistHub"))
+      })
+      .returning(IO.pure(resource("plex-get-watchlist-from-friend.json")))
       .twice()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/metadata/5d77688b9ab54400214e789b?X-Plex-Token=plex-token"
-        ),
-        None,
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("single-item-plex-metadata2.json").getLines().mkString("\n"))))
+    metadataMock(client, "5d77688b9ab54400214e789b", "single-item-plex-metadata2.json")
+    metadataMock(client, "5d77688b594b2b001e68f2f0", "single-item-plex-metadata2.json")
+    (client.httpRequest _)
+      .expects(Method.GET, rssUrl.withQueryParam("format", "json"), None, None)
+      .returning(IO.pure(parse("""{"items": []}""")))
       .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/metadata/5d77688b594b2b001e68f2f0?X-Plex-Token=plex-token"
-        ),
-        None,
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("single-item-plex-metadata2.json").getLines().mkString("\n"))))
-      .anyNumberOfTimes()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString(
-          "https://discover.provider.plex.tv/library/metadata/5d77688b9ab54400214e789b?X-Plex-Token=plex-token"
-        ),
-        None,
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("single-item-plex-metadata2.json").getLines().mkString("\n"))))
-      .once()
-    httpClient
+    ()
   }
 
-  private def defaultRadarrMock(httpClient: HttpClient): HttpClient = {
-    val movieToAdd = """{
-                       |  "title" : "Nowhere",
-                       |  "tmdbId" : 1151534,
-                       |  "qualityProfileId" : 1,
-                       |  "rootFolderPath" : "/root/",
-                       |  "monitored" : true,
-                       |  "addOptions" : {
-                       |    "searchForMovie" : true
-                       |  },
-                       |  "tags" : [
-                       |    2
-                       |  ]
-                       |}""".stripMargin
-    val movieToAdd2 =
-      """{
-        |  "title" : "The Twilight Saga: Breaking Dawn - Part 2",
-        |  "tmdbId" : 1151534,
-        |  "qualityProfileId" : 1,
-        |  "rootFolderPath" : "/root/",
-        |  "monitored" : true,
-        |  "addOptions" : {
-        |    "searchForMovie" : true
-        |  },
-        |  "tags" : [
-        |    2
-        |  ]
-        |}""".stripMargin
-    val movieToAdd3 =
-      """{
-        |  "title" : "The Twilight Saga: Breaking Dawn - Part 1",
-        |  "tmdbId" : 1151534,
-        |  "qualityProfileId" : 1,
-        |  "rootFolderPath" : "/root/",
-        |  "monitored" : true,
-        |  "addOptions" : {
-        |    "searchForMovie" : true
-        |  },
-        |  "tags" : [
-        |    2
-        |  ]
-        |}""".stripMargin
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString("https://localhost:7878/api/v3/movie"),
-        Some("radarr-api-key"),
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("radarr.json").getLines().mkString("\n"))))
+  private def defaultRadarrLibraryMock(client: HttpClient): Unit = {
+    (client.httpRequest _)
+      .expects(Method.GET, radarrMovies, Some("radarr-api-key"), None)
+      .returning(IO.pure(resource("radarr.json")))
       .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString("https://localhost:7878/api/v3/exclusions"),
-        Some("radarr-api-key"),
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("exclusions.json").getLines().mkString("\n"))))
+    (client.httpRequest _)
+      .expects(Method.GET, Uri.unsafeFromString("https://localhost:7878/api/v3/exclusions"), Some("radarr-api-key"), None)
+      .returning(IO.pure(resource("exclusions.json")))
       .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.POST,
-        Uri.unsafeFromString("https://localhost:7878/api/v3/movie"),
-        Some("radarr-api-key"),
-        parse(movieToAdd).toOption
-      )
-      .returning(IO.pure(parse("{}")))
-      .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.POST,
-        Uri.unsafeFromString("https://localhost:7878/api/v3/movie"),
-        Some("radarr-api-key"),
-        parse(movieToAdd2).toOption
-      )
-      .returning(IO.pure(parse("{}")))
-      .once()
-    (httpClient.httpRequest _)
-      .expects(
-        Method.POST,
-        Uri.unsafeFromString("https://localhost:7878/api/v3/movie"),
-        Some("radarr-api-key"),
-        parse(movieToAdd3).toOption
-      )
-      .returning(IO.pure(parse("{}")))
-      .once()
-    httpClient
+    ()
   }
 
-  private def defaultSonarrMock(httpClient: HttpClient): HttpClient = {
-    (httpClient.httpRequest _)
-      .expects(
-        Method.GET,
-        Uri.unsafeFromString("https://localhost:8989/api/v3/series"),
-        Some("sonarr-api-key"),
-        None
-      )
-      .returning(IO.pure(parse(Source.fromResource("sonarr.json").getLines().mkString("\n"))))
+  private def defaultSonarrLibraryMock(client: HttpClient): Unit = {
+    (client.httpRequest _)
+      .expects(Method.GET, Uri.unsafeFromString("https://localhost:8989/api/v3/series"), Some("sonarr-api-key"), None)
+      .returning(IO.pure(resource("sonarr.json")))
       .once()
-    (httpClient.httpRequest _)
+    (client.httpRequest _)
       .expects(
         Method.GET,
         Uri.unsafeFromString("https://localhost:8989/api/v3/importlistexclusion"),
         Some("sonarr-api-key"),
         None
       )
-      .returning(IO.pure(parse(Source.fromResource("importlistexclusion.json").getLines().mkString("\n"))))
+      .returning(IO.pure(resource("importlistexclusion.json")))
       .once()
-    httpClient
+    ()
   }
-
 }

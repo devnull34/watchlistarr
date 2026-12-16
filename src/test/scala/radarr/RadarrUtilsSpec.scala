@@ -1,11 +1,12 @@
 package radarr
 
 import cats.effect.IO
-import http.HttpClient
+import http.{HttpClient, HttpError}
 import cats.effect.unsafe.implicits.global
 import io.circe.parser._
-import model.Item
-import org.http4s.{Method, Uri}
+import io.circe.Json
+import model.{Item, Outcome}
+import org.http4s.{Method, Status, Uri}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -45,14 +46,14 @@ class RadarrUtilsSpec extends AnyFlatSpec with Matchers with RadarrUtils with Mo
     val result = eitherResult.getOrElse(Set.empty)
     result.size shouldBe 157
     result.find(_.title == "Moonlight") shouldBe Some(
-      Item("Moonlight", List("tt4975722", "tmdb://376867", "radarr://32"), "movie")
+      Item("Moonlight", List("imdb://tt4975722", "tmdb://376867"), "movie")
     )
     result.find(_.title == "Oculus") shouldBe Some(
-      Item("Oculus", List("tt2388715", "tmdb://157547", "radarr://21"), "movie")
+      Item("Oculus", List("imdb://tt2388715", "tmdb://157547"), "movie")
     )
     // Check that exclusions are added
     result.find(_.title == "Monty Python and the Holy Grail") shouldBe Some(
-      Item("Monty Python and the Holy Grail", List("tmdb://762", "radarr://2"), "movie")
+      Item("Monty Python and the Holy Grail", List("tmdb://762"), "movie")
     )
   }
 
@@ -99,7 +100,7 @@ class RadarrUtilsSpec extends AnyFlatSpec with Matchers with RadarrUtils with Mo
       fetchMovies(mockClient)("radarr-api-key", Uri.unsafeFromString("http://localhost:7878"), false).value
         .unsafeRunSync()
 
-    result shouldBe Right(Set(Item("Excluded movie tmdb 99", List("tmdb://99", "radarr://7"), "movie", None)))
+    result shouldBe Right(Set(Item("Excluded movie tmdb 99", List("tmdb://99"), "movie")))
   }
 
   it should "send monitored = true when adding a movie to Radarr v5+" in {
@@ -119,25 +120,55 @@ class RadarrUtilsSpec extends AnyFlatSpec with Matchers with RadarrUtils with Mo
       .returning(IO.pure(parse("{}")))
       .once()
 
-    addToRadarr(mockClient)(config)(Item("Test Movie", List("tmdb://99"), "movie", None)).unsafeRunSync() shouldBe true
+    addToRadarr(mockClient)(config, perUserTags = false)(testMovie).unsafeRunSync() shouldBe Outcome.Done
   }
 
-  it should "delete a movie using the Radarr v3-v7 query parameters" in {
+  it should "treat a 400 'already been added' response as present" in {
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(Method.POST, movieUri, Some("radarr-api-key"), *)
+      .returning(
+        IO.pure(Left(HttpError(Status.BadRequest, Method.POST, movieUri, """[{"errorMessage": "This movie has already been added"}]""")))
+      )
+      .once()
+
+    addToRadarr(mockClient)(config, perUserTags = false)(testMovie).unsafeRunSync() shouldBe Outcome.Present
+  }
+
+  it should "report other errors as failures" in {
+    val mockClient = mock[HttpClient]
+    (mockClient.httpRequest _)
+      .expects(Method.POST, movieUri, Some("radarr-api-key"), *)
+      .returning(IO.pure(Left(HttpError(Status.BadRequest, Method.POST, movieUri, "Root folder does not exist"))))
+      .once()
+
+    addToRadarr(mockClient)(config, perUserTags = false)(testMovie).unsafeRunSync() shouldBe Outcome.Failed
+  }
+
+  it should "resolve and attach per-user tags" in {
     val mockClient = mock[HttpClient]
     (mockClient.httpRequest _)
       .expects(
-        Method.DELETE,
-        Uri.unsafeFromString("http://localhost:7878/api/v3/movie/12?deleteFiles=false&addImportExclusion=false"),
+        Method.POST,
+        Uri.unsafeFromString("http://localhost:7878/api/v3/tag"),
         Some("radarr-api-key"),
-        None
+        Some(Json.obj("label" -> Json.fromString("john-doe")))
       )
-      .returning(IO.pure(Right(io.circe.Json.Null)))
+      .returning(IO.pure(parse("""{"label": "john-doe", "id": 42}""")))
+      .once()
+    (mockClient.httpRequest _)
+      .expects(where { (m: Method, u: Uri, _: Option[String], p: Option[Json]) =>
+        m == Method.POST && u == movieUri && p.exists(_.hcursor.get[List[Int]]("tags") == Right(List(42)))
+      })
+      .returning(IO.pure(parse("{}")))
       .once()
 
-    deleteFromRadarr(mockClient, config, deleteFiles = false)(
-      Item("Test Movie", List("radarr://12"), "movie", None)
-    ).value.unsafeRunSync() shouldBe Right(())
+    addToRadarr(mockClient)(config, perUserTags = true)(testMovie.copy(users = Set("John Doe")))
+      .unsafeRunSync() shouldBe Outcome.Done
   }
+
+  private val movieUri  = Uri.unsafeFromString("http://localhost:7878/api/v3/movie")
+  private val testMovie = Item("Test Movie", List("tmdb://99"), "movie")
 
   private val config = configuration.RadarrConfiguration(
     radarrBaseUrl = Uri.unsafeFromString("http://localhost:7878"),

@@ -27,4 +27,9 @@ COPY --from=build /app/target/universal/stage /app
 COPY --chmod=755 docker/entrypoint.sh /app/entrypoint.sh
 RUN sed -i 's/\r$//' /app/entrypoint.sh
 
+# The app touches $HEALTHCHECK_FILE on startup and after every successful sync cycle. The container is unhealthy when
+# the marker is older than HEALTHCHECK_MAX_AGE_MINUTES (keep this above plex.fullSyncInterval, default 19 minutes).
+ENV HEALTHCHECK_FILE=/tmp/watchlistarr-healthy     HEALTHCHECK_MAX_AGE_MINUTES=60
+HEALTHCHECK --interval=5m --timeout=10s --start-period=10m --retries=3   CMD [ -n "$(find "$HEALTHCHECK_FILE" -mmin -"$HEALTHCHECK_MAX_AGE_MINUTES" 2>/dev/null)" ] || exit 1
+
 ENTRYPOINT ["/bin/bash", "/app/entrypoint.sh"]

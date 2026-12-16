@@ -2,11 +2,16 @@ package http
 
 import cats.data.EitherT
 import cats.effect.IO
+import cats.syntax.all._
 import io.circe.{Decoder, Json}
-import org.http4s.{MalformedMessageBodyFailure, Method, Uri}
+import model.Outcome
+import org.http4s.{Method, Uri}
+import org.slf4j.LoggerFactory
 
 /** Shared HTTP/JSON helpers for the Sonarr/Radarr v3 APIs. */
 object ArrClient {
+
+  private val logger = LoggerFactory.getLogger(getClass)
 
   def apiUri(baseUrl: Uri, endpoint: String): Uri = baseUrl / "api" / "v3" / endpoint
 
@@ -23,22 +28,42 @@ object ArrClient {
   ): EitherT[IO, Throwable, Json] =
     EitherT(client.httpRequest(Method.POST, apiUri(baseUrl, endpoint), Some(apiKey), Some(payload)))
 
-  /** `excludeParam` is the app-specific query flag controlling import-list exclusions (kept `false`). */
-  def delete(client: HttpClient)(
-      baseUrl: Uri,
-      apiKey: String,
-      endpoint: String,
-      id: Long,
-      deleteFiles: Boolean,
-      excludeParam: String
-  ): EitherT[IO, Throwable, Unit] = {
-    val url = (apiUri(baseUrl, endpoint) / id)
-      .withQueryParam("deleteFiles", deleteFiles)
-      .withQueryParam(excludeParam, false)
+  /** Resolves tag labels to tag ids. `POST /api/v3/tag` returns the existing tag when the label already exists, so this
+    * both looks up and creates tags. Failures are logged and the tag is skipped.
+    */
+  def ensureTags(client: HttpClient)(baseUrl: Uri, apiKey: String, labels: Set[String]): IO[Set[Int]] =
+    labels.toList
+      .traverse { label =>
+        post(client)(baseUrl, apiKey, "tag")(Json.obj("label" -> Json.fromString(label))).value.map {
+          case Right(json) => json.hcursor.get[Int]("id").toOption
+          case Left(err) =>
+            logger.warn(s"Unable to resolve tag '$label': $err")
+            None
+        }
+      }
+      .map(_.flatten.toSet)
 
-    // *arr apps answer DELETE with an empty body, which is not valid JSON but still a success
-    EitherT(client.httpRequest(Method.DELETE, url, Some(apiKey)))
-      .recover { case _: MalformedMessageBodyFailure => Json.Null }
-      .map(_ => ())
+  /** *arr tag labels only allow lowercase letters, digits and dashes. */
+  def tagLabel(name: String): String =
+    name.toLowerCase.replaceAll("[^a-z0-9-]+", "-").replaceAll("-{2,}", "-").stripPrefix("-").stripSuffix("-")
+
+  /** Maps the result of an add request to an [[Outcome]]. A 400 "already been added" validation error (another sync or
+    * user added it first) is treated as present rather than as a failure.
+    */
+  def addOutcome(app: String, description: String)(result: Either[Throwable, Json]): Outcome = result match {
+    case Right(_) =>
+      logger.info(s"Sent $description to $app")
+      Outcome.Done
+    case Left(err) if isAlreadyAdded(err) =>
+      logger.debug(s"$app already has $description")
+      Outcome.Present
+    case Left(err) =>
+      logger.warn(s"$app rejected $description: $err")
+      Outcome.Failed
+  }
+
+  private def isAlreadyAdded(err: Throwable): Boolean = err match {
+    case HttpError(status, _, _, body) => status.code == 400 && body.toLowerCase.contains("already been added")
+    case _                             => false
   }
 }

@@ -3,18 +3,18 @@ package plex
 import cats.data.EitherT
 import cats.effect.IO
 import cats.syntax.all._
+import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import configuration.PlexConfiguration
-import http.HttpClient
-import model.{GraphQLQuery, Item}
-import org.http4s.{Method, Uri}
-import org.slf4j.LoggerFactory
+import http.{HttpClient, HttpError}
 import io.circe.Json
 import io.circe.generic.extras
 import io.circe.generic.extras.auto._
 import io.circe.syntax.EncoderOps
-import org.http4s.client.UnexpectedStatus
+import model.{GraphQLQuery, Item}
+import org.http4s.{Method, Uri}
+import org.slf4j.LoggerFactory
 
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration._
 import scala.util.Random
 
 trait PlexUtils {
@@ -24,12 +24,20 @@ trait PlexUtils {
   implicit val customConfig: extras.Configuration =
     extras.Configuration.default.withDefaults
 
+  /** Plex metadata key (`/library/metadata/<ratingKey>`) -> resolved item, so the periodic full sync does not re-fetch
+    * the metadata of every watchlisted item each cycle. `None` = Plex has no metadata for that key. Transient errors
+    * are not cached. Bounded to 2,000 entries for 24h.
+    */
+  private val metadataCache: Cache[String, Option[Item]] =
+    Scaffeine().expireAfterWrite(24.hours).maximumSize(2000).build[String, Option[Item]]()
+
+  def clearMetadataCache(): Unit = metadataCache.invalidateAll()
+
   protected def fetchWatchlistFromRss(client: HttpClient)(url: Uri): IO[Set[Item]] = {
-    val jsonFormatUrl = url
-      .withQueryParam("format", "json")
+    val jsonFormatUrl = url.withQueryParam("format", "json")
 
     client.httpRequest(Method.GET, jsonFormatUrl).map {
-      case Left(UnexpectedStatus(s, _, _)) if s.code == 500 =>
+      case Left(HttpError(s, _, _, _)) if s.code == 500 =>
         logger.debug(s"Unable to fetch watchlist from Plex, see https://github.com/nylonee/watchlistarr/issues/161")
         Set.empty
       case Left(err) =>
@@ -48,74 +56,81 @@ trait PlexUtils {
     config.plexWatchlistUrls.toList.traverse(fetchWatchlistFromRss(client)).map(_.flatten.toSet)
 
   protected def ping(client: HttpClient)(config: PlexConfiguration): IO[Unit] =
-    config.plexTokens
-      .map { token =>
-        val url = Uri
-          .unsafeFromString("https://plex.tv/api/v2/ping")
-          .withQueryParam("X-Plex-Token", token)
-          .withQueryParam("X-Plex-Client-Identifier", "watchlistarr")
+    config.plexTokens.toList.zipWithIndex.traverse_ { case (token, index) =>
+      val url = Uri
+        .unsafeFromString("https://plex.tv/api/v2/ping")
+        .withQueryParam("X-Plex-Token", token)
+        .withQueryParam("X-Plex-Client-Identifier", "watchlistarr")
 
-        client.httpRequest(Method.GET, url).map {
-          case Right(_) =>
-            logger.info(s"Pinged plex.tv to update access token expiry")
-          case Left(err) =>
-            logger.warn(s"Unable to ping plex.tv to update access token expiry: $err")
+      client.httpRequest(Method.GET, url).map {
+        case Right(_) => logger.info(s"Pinged plex.tv to update access token expiry")
+        case Left(err) => logger.warn(tokenFailure(index, "token expiry ping", err))
+      }
+    }
+
+  /** Watchlists of every configured token. A failing token (e.g. expired) is logged and skipped. */
+  protected def getSelfWatchlist(config: PlexConfiguration, client: HttpClient): IO[Set[Item]] =
+    config.plexTokens.toList.zipWithIndex
+      .traverse { case (token, index) =>
+        getSelfWatchlistPage(client, token, containerStart = 0).value.flatMap {
+          case Right(items) => IO.pure(items)
+          case Left(err)    => IO(logger.warn(tokenFailure(index, "watchlist", err))).as(Set.empty[Item])
         }
       }
-      .toList
-      .sequence_
+      .map(_.flatten.toSet)
 
-  protected def getSelfWatchlist(
-      config: PlexConfiguration,
+  private def getSelfWatchlistPage(
       client: HttpClient,
-      containerStart: Int = 0
-  ): EitherT[IO, Throwable, Set[Item]] = config.plexTokens
-    .map { token =>
-      val containerSize = 100
-      val url = Uri
-        .unsafeFromString("https://discover.provider.plex.tv/library/sections/watchlist/all")
-        .withQueryParam("X-Plex-Token", token)
-        .withQueryParam("X-Plex-Container-Start", containerStart)
-        .withQueryParam("X-Plex-Container-Size", containerSize)
+      token: String,
+      containerStart: Int
+  ): EitherT[IO, Throwable, Set[Item]] = {
+    val containerSize = 100
+    val url = Uri
+      .unsafeFromString("https://discover.provider.plex.tv/library/sections/watchlist/all")
+      .withQueryParam("X-Plex-Token", token)
+      .withQueryParam("X-Plex-Container-Start", containerStart)
+      .withQueryParam("X-Plex-Container-Size", containerSize)
 
-      for {
-        response       <- EitherT(client.httpRequest(Method.GET, url))
-        tokenWatchlist <- EitherT(IO.pure(response.as[TokenWatchlist])).leftMap(err => new Throwable(err))
-        result         <- EitherT.liftF(toItems(config, client)(tokenWatchlist))
-        nextPage <-
-          if (tokenWatchlist.MediaContainer.totalSize > containerStart + containerSize)
-            for {
-              // We should be considerate with the Plex servers
-              randomSeconds <- EitherT.liftF(IO(Random.nextInt(11)))
-              _             <- EitherT.liftF(IO.sleep(3.seconds + randomSeconds.seconds))
-              next          <- getSelfWatchlist(config, client, containerStart + containerSize)
-            } yield next
-          else
-            EitherT.pure[IO, Throwable](Set.empty[Item])
-      } yield result ++ nextPage
-    }
-    .toList
-    .sequence
-    .map(_.toSet.flatten)
+    for {
+      response       <- EitherT(client.httpRequest(Method.GET, url))
+      tokenWatchlist <- EitherT.fromEither[IO](response.as[TokenWatchlist]).leftMap(err => new Throwable(err))
+      result         <- EitherT.liftF(resolveItems(client, token)(tokenWatchlist.MediaContainer.Metadata))
+      nextPage <-
+        if (tokenWatchlist.MediaContainer.totalSize > containerStart + containerSize)
+          EitherT.liftF[IO, Throwable, Unit](considerateDelay) >>
+            getSelfWatchlistPage(client, token, containerStart + containerSize)
+        else
+          EitherT.pure[IO, Throwable](Set.empty[Item])
+    } yield result ++ nextPage
+  }
 
-  protected def getOthersWatchlist(config: PlexConfiguration, client: HttpClient): EitherT[IO, Throwable, Set[Item]] =
+  /** Watchlists of all (allowed) friends, each item tagged with the friend's username. A failing friend (e.g. private
+    * watchlist) is logged and skipped.
+    */
+  protected def getOthersWatchlist(config: PlexConfiguration, client: HttpClient): IO[Set[Item]] =
     for {
       friends <- getFriends(config, client)
-      watchlistItems <- friends
-        .map { case (friend, token) => getWatchlistIdsForUser(config, client, token)(friend) }
-        .toList
-        .sequence
-        .map(_.flatten)
-      items <- watchlistItems.map(i => toItems(config, client, i)).sequence.map(_.toSet)
-    } yield items
+      items <- friends.toList.traverse { case (friend, token) =>
+        getWatchlistIdsForUser(client, token)(friend).value.flatMap {
+          case Right(ids) =>
+            resolveItems(client, token)(ids.toList).map(_.map(_.copy(users = Set(friend.username))))
+          case Left(err) =>
+            IO(
+              logger.warn(
+                s"Unable to fetch the watchlist of Plex friend '${friend.username}' (their watchlist visibility may " +
+                  s"not be 'Friends Only' or 'Friends of Friends'), skipping: $err"
+              )
+            ).as(Set.empty[Item])
+        }
+      }
+    } yield items.flatten.toSet
 
-  protected def getFriends(config: PlexConfiguration, client: HttpClient): EitherT[IO, Throwable, Set[(User, String)]] =
-    config.plexTokens
-      .map { token =>
-        val url = Uri
-          .unsafeFromString("https://community.plex.tv/api")
-
-        val query = GraphQLQuery("""query GetAllFriends {
+  /** Friends of every configured token, filtered by `plex.friends.include` / `plex.friends.exclude`. A failing token is
+    * logged and skipped. A friend reachable through several tokens is only returned once.
+    */
+  protected def getFriends(config: PlexConfiguration, client: HttpClient): IO[Set[(User, String)]] = {
+    val url = Uri.unsafeFromString("https://community.plex.tv/api")
+    val query = GraphQLQuery("""query GetAllFriends {
         |        allFriendsV2 {
         |          user {
         |            id
@@ -124,22 +139,30 @@ trait PlexUtils {
         |        }
         |      }""".stripMargin)
 
-        EitherT(client.httpRequest(Method.POST, url, Some(token), Some(query.asJson)).map {
+    config.plexTokens.toList.zipWithIndex
+      .traverse { case (token, index) =>
+        client.httpRequest(Method.POST, url, Some(token), Some(query.asJson)).map {
           case Left(err) =>
-            logger.warn(s"Unable to fetch friends from Plex: $err")
-            Left(err)
+            logger.warn(tokenFailure(index, "friends", err))
+            List.empty
           case Right(json) =>
             json.as[Users] match {
-              case Right(v) => Right(v.data.allFriendsV2.map(_.user).toSet).map(_.map(u => (u, token)))
-              case Left(v)  => Left(new Throwable(v))
+              case Right(users) => users.data.allFriendsV2.map(f => (f.user, token))
+              case Left(err) =>
+                logger.warn(s"Unable to decode friends for Plex token #${index + 1}: $err")
+                List.empty
             }
-        })
+        }
       }
-      .toList
-      .sequence
-      .map(_.toSet.flatten)
+      .map { all =>
+        val (allowed, filtered) = all.flatten.distinctBy(_._1.id).partition { case (u, _) => config.isFriendAllowed(u.username) }
+        if (filtered.nonEmpty)
+          logger.debug(s"Skipping Plex friends excluded by configuration: ${filtered.map(_._1.username).mkString(", ")}")
+        allowed.toSet
+      }
+  }
 
-  protected def getWatchlistIdsForUser(config: PlexConfiguration, client: HttpClient, token: String)(
+  protected def getWatchlistIdsForUser(client: HttpClient, token: String)(
       user: User,
       page: Option[String] = None
   ): EitherT[IO, Throwable, Set[TokenWatchlistItem]] = {
@@ -164,75 +187,78 @@ trait PlexUtils {
                         title
                         type
                       }""".stripMargin,
-      page match {
-        case None =>
-          Some(
-            Json.obj(
-              "first" -> Json.fromInt(100),
-              "uuid"  -> Json.fromString(user.id)
-            )
-          )
-        case Some(cursor) =>
-          Some(
-            Json.obj(
-              "first" -> Json.fromInt(100),
-              "after" -> Json.fromString(cursor),
-              "uuid"  -> Json.fromString(user.id)
-            )
-          )
-      }
+      Some(
+        Json.fromFields(
+          List("first" -> Json.fromInt(100)) ++ page.map(c => "after" -> Json.fromString(c)) :+
+            ("uuid" -> Json.fromString(user.id))
+        )
+      )
     )
 
     for {
       responseJson <- EitherT(client.httpRequest(Method.POST, url, Some(token), Some(query.asJson)))
       watchlist    <- EitherT.fromEither[IO](responseJson.as[TokenWatchlistFriend]).leftMap(new Throwable(_))
+      pageInfo = watchlist.data.user.watchlist.pageInfo
       extraContent <-
-        if (
-          watchlist.data.user.watchlist.pageInfo.hasNextPage && watchlist.data.user.watchlist.pageInfo.endCursor.nonEmpty
-        )
-          for {
-            // We should be considerate with the Plex servers
-            randomSeconds <- EitherT.liftF(IO(Random.nextInt(11)))
-            _             <- EitherT.liftF(IO.sleep(3.seconds + randomSeconds.seconds))
-            next          <- getWatchlistIdsForUser(config, client, token)(user, watchlist.data.user.watchlist.pageInfo.endCursor)
-          } yield next
+        if (pageInfo.hasNextPage && pageInfo.endCursor.nonEmpty)
+          EitherT.liftF[IO, Throwable, Unit](considerateDelay) >>
+            getWatchlistIdsForUser(client, token)(user, pageInfo.endCursor)
         else
           EitherT.pure[IO, Throwable](Set.empty[TokenWatchlistItem])
     } yield watchlist.data.user.watchlist.nodes.map(_.toTokenWatchlistItem).toSet ++ extraContent
   }
 
-  // We don't have all the information available in TokenWatchlist
-  // so we need to make additional calls to Plex to get more information
-  private def toItems(config: PlexConfiguration, client: HttpClient)(plex: TokenWatchlist): IO[Set[Item]] =
-    plex.MediaContainer.Metadata
-      .traverse { i =>
-        toItems(config, client, i).value.map {
-          case Right(item) => Some(item)
-          case Left(err) =>
-            logger.warn(s"Found item \"${i.title}\" on the watchlist, but cannot find it in Plex's database: $err")
-            None
-        }
-      }
-      .map(_.flatten.toSet)
+  // We should be considerate with the Plex servers when paginating
+  private def considerateDelay: IO[Unit] = IO(Random.nextInt(11)).flatMap(s => IO.sleep(3.seconds + s.seconds))
 
-  private def toItems(
-      config: PlexConfiguration,
-      client: HttpClient,
-      i: TokenWatchlistItem
-  ): EitherT[IO, Throwable, Item] = {
+  // We don't have all the information available in the watchlist, so we need additional (cached) calls to Plex
+  private def resolveItems(client: HttpClient, token: String)(items: List[TokenWatchlistItem]): IO[Set[Item]] =
+    items.traverse(resolveItem(client, token)).map(_.flatten.toSet)
 
+  private def resolveItem(client: HttpClient, token: String)(i: TokenWatchlistItem): IO[Option[Item]] = {
     val key = cleanKey(i.key)
+    IO(metadataCache.getIfPresent(key)).flatMap {
+      case Some(cached) => IO.pure(cached)
+      case None =>
+        fetchMetadata(client, token, key)(i).value.flatMap {
+          case Right(item) => IO(metadataCache.put(key, item)).as(item)
+          case Left(err) =>
+            IO(logger.warn(s"Found item \"${i.title}\" on the watchlist, but cannot find it in Plex's database: $err"))
+              .as(None)
+        }
+    }
+  }
+
+  private def fetchMetadata(client: HttpClient, token: String, key: String)(
+      i: TokenWatchlistItem
+  ): EitherT[IO, Throwable, Option[Item]] = {
     val url = Uri
       .unsafeFromString(s"https://discover.provider.plex.tv$key")
-      .withQueryParam("X-Plex-Token", config.plexTokens.headOption.getOrElse("unknown"))
+      .withQueryParam("X-Plex-Token", token)
 
-    val guids: EitherT[IO, Throwable, List[String]] = for {
+    for {
       response <- EitherT(client.httpRequest(Method.GET, url))
-      result   <- EitherT(IO.pure(response.as[TokenWatchlist])).leftMap(err => new Throwable(err))
-      guids = result.MediaContainer.Metadata.flatMap(_.Guid.map(_.id))
-    } yield guids
+      result   <- EitherT.fromEither[IO](response.as[TokenWatchlist]).leftMap(err => new Throwable(err))
+      metadata = result.MediaContainer.Metadata
+    } yield
+      if (metadata.isEmpty) None
+      else
+        Some(
+          Item(
+            i.title,
+            metadata.flatMap(_.Guid.map(_.id)).distinct,
+            i.`type`,
+            genres = metadata.flatMap(_.Genre.map(_.tag)).distinct
+          )
+        )
+  }
 
-    guids.map(ids => Item(i.title, ids, i.`type`, ended = None))
+  private def tokenFailure(index: Int, what: String, err: Throwable): String = err match {
+    case HttpError(status, _, _, _) if status.code == 401 =>
+      s"Plex token #${index + 1} was rejected (401 Unauthorized) while fetching $what: the token is invalid or " +
+        "expired, generate a new one. Skipping this token"
+    case other =>
+      s"Unable to fetch $what for Plex token #${index + 1}, skipping this token: $other"
   }
 
   private def cleanKey(path: String): String =

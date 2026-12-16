@@ -5,17 +5,13 @@ import model.Item
 private[radarr] trait RadarrConversions {
   def toItem(movie: RadarrMovie): Item = Item(
     movie.title,
-    List(movie.imdbId, movie.tmdbId.map("tmdb://" + _), Some(s"radarr://${movie.id}")).collect { case Some(x) => x },
-    "movie",
-    None
+    List(movie.imdbId.map("imdb://" + _), movie.tmdbId.map("tmdb://" + _)).flatten,
+    "movie"
   )
 
-  def toItem(movie: RadarrMovieExclusion): Item = toItem(
-    RadarrMovie(
-      movie.movieTitle.getOrElse(movie.tmdbId.fold(s"Excluded movie ${movie.id}")(id => s"Excluded movie tmdb $id")),
-      movie.imdbId,
-      movie.tmdbId,
-      movie.id
-    )
+  def toItem(exclusion: RadarrMovieExclusion): Item = Item(
+    exclusion.movieTitle.getOrElse(s"Excluded movie tmdb ${exclusion.tmdbId.getOrElse("unknown")}"),
+    exclusion.tmdbId.map("tmdb://" + _).toList,
+    "movie"
   )
 }

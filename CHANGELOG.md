@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Features & reliability
+- **Removed delete sync.** Deleted `PlexTokenDeleteSync`, `DeleteConfiguration`, `delete.*` config/env keys, and unused `*arr` delete endpoints/IDs so `watchlistarr` is strictly additive.
+- **IMDb GUID matching & dedup.** Prefixed `imdbId` with `imdb://` in Radarr/Sonarr conversions, deduplicated watchlist items by external IDs, folded newly added items within a cycle, and treated 400 "already been added" as `Present`.
+- **Resilience & footprint.** Isolated per-token (401 warnings) and per-friend GraphQL failures; added startup *arr connection retries; scoped `X-Api-Key` / `X-Plex-Token` headers per host; cached Plex metadata lookups (2k entries, 24h); skipped RSS sync when URLs are empty or unchanged; added `/tmp/watchlistarr-healthy` Docker `HEALTHCHECK`.
+- **New options.** Optional Sonarr or Radarr (single-*arr setups), configurable `plex.fullSyncInterval`, `plex.friends.include`/`exclude`, `plex.perUserTags`, and anime routing (`sonarr.animeRootFolder`/`sonarr.animeQualityProfile` + `seriesType: anime`).
+
 ### Sonarr v4+ / Radarr v5-v7+ compatibility
 - **Sonarr v4 language profiles.** The `/api/v3/languageprofile` lookup is no longer fatal: a 404, an empty list or an
   undecodable body now yields `None` with an info log instead of "Unable to connect to Sonarr" or a warning on every

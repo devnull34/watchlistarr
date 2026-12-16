@@ -4,12 +4,13 @@ import org.http4s.Uri
 
 import scala.concurrent.duration.FiniteDuration
 
+/** At least one of `sonarrConfiguration` / `radarrConfiguration` is always defined. */
 case class Configuration(
     refreshInterval: FiniteDuration,
-    sonarrConfiguration: SonarrConfiguration,
-    radarrConfiguration: RadarrConfiguration,
-    plexConfiguration: PlexConfiguration,
-    deleteConfiguration: DeleteConfiguration
+    fullSyncInterval: FiniteDuration,
+    sonarrConfiguration: Option[SonarrConfiguration],
+    radarrConfiguration: Option[RadarrConfiguration],
+    plexConfiguration: PlexConfiguration
 )
 
 case class SonarrConfiguration(
@@ -20,7 +21,9 @@ case class SonarrConfiguration(
     sonarrBypassIgnored: Boolean,
     sonarrSeasonMonitoring: String,
     sonarrLanguageProfileId: Option[Int],
-    sonarrTagIds: Set[Int]
+    sonarrTagIds: Set[Int],
+    sonarrAnimeRootFolder: Option[String] = None,
+    sonarrAnimeQualityProfileId: Option[Int] = None
 )
 
 case class RadarrConfiguration(
@@ -33,17 +36,22 @@ case class RadarrConfiguration(
     radarrTagIds: Set[Int]
 )
 
+/** @param friendsInclude
+  *   if non-empty, only these Plex friends (usernames, case-insensitive) are synced
+  * @param friendsExclude
+  *   Plex friends (usernames, case-insensitive) that are never synced
+  * @param perUserTags
+  *   tag items in Sonarr/Radarr with the username of the friend who watchlisted them
+  */
 case class PlexConfiguration(
     plexWatchlistUrls: Set[Uri],
     plexTokens: Set[String],
     skipFriendSync: Boolean,
-    hasPlexPass: Boolean
-)
-
-case class DeleteConfiguration(
-    movieDeleting: Boolean,
-    endedShowDeleting: Boolean,
-    continuingShowDeleting: Boolean,
-    deleteInterval: FiniteDuration,
-    deleteFiles: Boolean
-)
+    friendsInclude: Set[String] = Set.empty,
+    friendsExclude: Set[String] = Set.empty,
+    perUserTags: Boolean = false
+) {
+  def isFriendAllowed(username: String): Boolean =
+    (friendsInclude.isEmpty || friendsInclude.exists(_.equalsIgnoreCase(username))) &&
+      !friendsExclude.exists(_.equalsIgnoreCase(username))
+}
