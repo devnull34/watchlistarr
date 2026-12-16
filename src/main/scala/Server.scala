@@ -6,7 +6,7 @@ import http.HttpClient
 import org.slf4j.LoggerFactory
 
 import java.nio.channels.ClosedChannelException
-import scala.concurrent.duration.DurationInt
+import scala.concurrent.duration._
 
 object Server extends IOApp {
 
