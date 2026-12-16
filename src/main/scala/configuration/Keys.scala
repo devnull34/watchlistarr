@@ -20,6 +20,10 @@ private[configuration] object Keys {
   val radarrRootFolder     = "radarr.rootFolder"
   val radarrBypassIgnored  = "radarr.bypassIgnored"
   val radarrTags           = "radarr.tags"
+  val radarrSkipUnreleased = "radarr.skipUnreleased"
+  val metricsEnabled       = "metrics.enabled"
+  val metricsPort          = "metrics.port"
+  val runOnce              = "run.once"
 
   val plexWatchlist1   = "plex.watchlist1"
   val plexWatchlist2   = "plex.watchlist2"

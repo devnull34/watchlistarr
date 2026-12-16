@@ -26,6 +26,7 @@ object ConfigurationRedactor {
          |    radarrRootFolder: ${r.radarrRootFolder}
          |    radarrBypassIgnored: ${r.radarrBypassIgnored}
          |    radarrAvailability: ${r.radarrAvailability.getOrElse("not set")}
+         |    radarrSkipUnreleased: ${r.radarrSkipUnreleased}
          |    radarrTagIds: ${r.radarrTagIds.mkString(",")}
          |""".stripMargin
     }

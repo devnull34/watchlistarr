@@ -14,7 +14,8 @@ Watchlistarr bridges Plex watchlists with your `*arr` stack as a lightweight hea
 - **Sonarr v4+ & Radarr v5–v7+ Ready** — Speaks `/api/v3` including Sonarr v4+ (where `/api/v3/languageprofile` was removed) and Radarr v5–v7+. Either Sonarr or Radarr can be omitted for movies-only or TV-only setups.
 - **Friend Filtering & Per-User Tags** — Filter synced friends with `plex.friends.include` / `plex.friends.exclude` and optionally tag added media with the requesting user's Plex username (`PLEX_PER_USER_TAGS`).
 - **Anime Routing** — Automatically detects Plex `Anime` genre shows and routes them with `seriesType: "anime"` to `SONARR_ANIME_ROOT_FOLDER` and `SONARR_ANIME_QUALITY_PROFILE`.
-- **Exclusion List Support** — Respects Sonarr and Radarr import exclusions when `SONARR_BYPASS_IGNORED` / `RADARR_BYPASS_IGNORED` are enabled.
+- **Exclusion & Release Filtering** — Respects Sonarr and Radarr import exclusions (`SONARR_BYPASS_IGNORED` / `RADARR_BYPASS_IGNORED`), guards against title+year duplicates, and can skip unreleased movies below `radarr.availability` (`RADARR_SKIP_UNRELEASED`).
+- **Observability & Ops** — Exposes Prometheus `/metrics` and JSON `/healthz` (`METRICS_PORT`, default `9090`), supports structured JSON logging (`LOG_FORMAT=json`), one-shot cron execution (`--once` / `RUN_ONCE=true`), hot-reloadable `config.yaml`, and proactive Plex token expiry checks.
 - **Hardened Runtime** — Runs on Eclipse Temurin Java 25 Alpine with container-aware memory limits, per-host API credential scoping, bounded HTTP/metadata caches, and a built-in Docker `HEALTHCHECK`.
 
 ## Docker Compose
@@ -64,6 +65,11 @@ services:
 | `PLEX_FULL_SYNC_INTERVAL` | No | `19` | Full sync interval (minutes or duration like `1 hour`) |
 | `SKIP_FRIEND_SYNC` | No | `false` | Sync only your own token watchlists |
 | `PLEX_PER_USER_TAGS` | No | `false` | Tag added media with the requesting friend's username |
+| `RADARR_SKIP_UNRELEASED` | No | `false` | Skip Radarr movies whose status is below `radarr.availability` |
+| `METRICS_ENABLED` | No | `true` | Enable Prometheus `/metrics` and JSON `/healthz` HTTP server |
+| `METRICS_PORT` | No | `9090` | Port for `/metrics` and `/healthz` |
+| `RUN_ONCE` | No | `false` | Run one full sync cycle and exit (or pass `--once`) |
+| `LOG_FORMAT` | No | `text` | Console log format (`text` or `json`) |
 | `LOG_LEVEL` | No | `INFO` | Logging verbosity (`INFO`, `DEBUG`, `WARN`, `ERROR`) |
 
 *\*At least one of `SONARR_API_KEY` or `RADARR_API_KEY` is required.*

@@ -6,7 +6,8 @@ private[plex] case class TokenWatchlistItem(
     `type`: String,
     key: String,
     Guid: List[Guid] = List.empty,
-    Genre: List[Genre] = List.empty
+    Genre: List[Genre] = List.empty,
+    year: Option[Int] = None
 )
 
 private[plex] case class Guid(id: String)

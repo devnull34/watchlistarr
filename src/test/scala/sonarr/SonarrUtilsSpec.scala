@@ -47,10 +47,10 @@ class SonarrUtilsSpec extends AnyFlatSpec with Matchers with SonarrUtils with Mo
     val result = eitherResult.getOrElse(Set.empty)
     result.size shouldBe 76
     result.find(_.title == "The Secret Life of 4, 5 and 6 Year Olds") shouldBe Some(
-      Item("The Secret Life of 4, 5 and 6 Year Olds", List("imdb://tt6620876", "tvdb://304746"), "show")
+      Item("The Secret Life of 4, 5 and 6 Year Olds", List("imdb://tt6620876", "tvdb://304746"), "show", year = Some(2015))
     )
     result.find(_.title == "Maternal") shouldBe Some(
-      Item("Maternal", List("imdb://tt21636214", "tvdb://424724"), "show")
+      Item("Maternal", List("imdb://tt21636214", "tvdb://424724"), "show", year = Some(2023))
     )
     // Check that exclusions are added
     result.find(_.title == "The Test") shouldBe Some(

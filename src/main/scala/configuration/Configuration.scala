@@ -10,7 +10,10 @@ case class Configuration(
     fullSyncInterval: FiniteDuration,
     sonarrConfiguration: Option[SonarrConfiguration],
     radarrConfiguration: Option[RadarrConfiguration],
-    plexConfiguration: PlexConfiguration
+    plexConfiguration: PlexConfiguration,
+    metricsEnabled: Boolean = true,
+    metricsPort: Int = 9090,
+    runOnce: Boolean = false
 )
 
 case class SonarrConfiguration(
@@ -33,7 +36,8 @@ case class RadarrConfiguration(
     radarrAvailability: Option[String],
     radarrRootFolder: String,
     radarrBypassIgnored: Boolean,
-    radarrTagIds: Set[Int]
+    radarrTagIds: Set[Int],
+    radarrSkipUnreleased: Boolean = false
 )
 
 /** @param friendsInclude

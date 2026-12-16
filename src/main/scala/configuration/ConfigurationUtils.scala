@@ -65,7 +65,10 @@ object ConfigurationUtils {
         friendsInclude = parseList(opt(Keys.friendsInclude)),
         friendsExclude = parseList(opt(Keys.friendsExclude)),
         perUserTags = bool(Keys.perUserTags)
-      )
+      ),
+      metricsEnabled = opt(Keys.metricsEnabled).flatMap(_.toBooleanOption).getOrElse(true),
+      metricsPort = opt(Keys.metricsPort).flatMap(_.toIntOption).getOrElse(9090),
+      runOnce = bool(Keys.runOnce)
     )
 
     config.flatTap(c => IO(logger.info(ConfigurationRedactor.redactToString(c))))
@@ -200,7 +203,8 @@ object ConfigurationUtils {
       opt(Keys.radarrAvailability),
       selectRootFolder(rootFolders, opt(Keys.radarrRootFolder)),
       opt(Keys.radarrBypassIgnored).exists(_.toBooleanOption.contains(true)),
-      tagIds
+      tagIds,
+      radarrSkipUnreleased = opt(Keys.radarrSkipUnreleased).exists(_.toBooleanOption.contains(true))
     )
   }
 

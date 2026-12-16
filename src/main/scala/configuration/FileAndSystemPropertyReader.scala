@@ -12,21 +12,61 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
+  // Returns the config file, using system property or default path
+  def configFile: File =
+    new File(SystemPropertyReader.getConfigOption("configPath").getOrElse("config/config.yaml"))
+
+  // Returns the last modified time of the config file, if it exists
+  def lastModifiedMillis: Option[Long] =
+    if (configFile.exists()) Some(configFile.lastModified()) else None
+
+  // Reads and parses configFile fresh, returning a ConfigurationReader or error
+  def readFresh(): Either[Throwable, ConfigurationReader] = {
+    val yaml = new Yaml()
+    val file = configFile
+
+    if (!file.exists()) {
+      Right(SystemPropertyReader)
+    } else {
+      try {
+        val inputStream = new FileInputStream(file)
+        try {
+          val loaded = yaml.load[util.Map[String, Object]](inputStream)
+          if (loaded == null) {
+            // Empty YAML file, treat as empty config
+            Right(new FreshYamlReader(Map.empty))
+          } else if (!loaded.isInstanceOf[util.Map[_, _]]) {
+            Left(new IllegalArgumentException("YAML root is not a map"))
+          } else {
+            val flat = flattenYaml(Map.from(loaded.asScala))
+            Right(new FreshYamlReader(flat))
+          }
+        } finally {
+          inputStream.close()
+        }
+      } catch {
+        case ex: Exception =>
+          Left(ex)
+      }
+    }
+  }
+
+  // Initial snapshot, for backwards compatibility
   private lazy val data: Map[String, String] = {
-    val yaml       = new Yaml()
-    val configFile = new File(SystemPropertyReader.getConfigOption("configPath").getOrElse(s"config/config.yaml"))
+    val yaml = new Yaml()
+    val file = configFile
 
     try {
       // Ensure parent config folder exists
-      val parentDir = configFile.getParentFile
+      val parentDir = file.getParentFile
       if (!parentDir.exists()) parentDir.mkdirs()
 
-      if (!configFile.exists()) {
+      if (!file.exists()) {
         val resourceStream = getClass.getClassLoader.getResourceAsStream("config-template.yaml")
         if (resourceStream != null) {
           try {
-            Files.copy(resourceStream, Paths.get(configFile.toURI), StandardCopyOption.REPLACE_EXISTING)
-            logger.info(s"Created config file in ${configFile.getPath}")
+            Files.copy(resourceStream, Paths.get(file.toURI), StandardCopyOption.REPLACE_EXISTING)
+            logger.info(s"Created config file in ${file.getPath}")
           } finally
             resourceStream.close()
         } else {
@@ -34,11 +74,12 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
         }
       }
 
-      if (configFile.exists()) {
-        val inputStream = new FileInputStream(configFile)
-        val result      = yaml.load[util.Map[String, Object]](inputStream).asScala
+      if (file.exists()) {
+        val inputStream = new FileInputStream(file)
+        val result = yaml.load[util.Map[String, Object]](inputStream)
         inputStream.close()
-        flattenYaml(Map.from(result))
+        if (result == null) Map.empty[String, String]
+        else flattenYaml(Map.from(result.asScala))
       } else {
         Map.empty[String, String]
       }
@@ -49,12 +90,14 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     }
   }
 
+  // Backwards-compatible: reads from initial snapshot, then system properties
   override def getConfigOption(key: String): Option[String] =
     if (data.contains(key))
       data.get(key)
     else
       SystemPropertyReader.getConfigOption(key)
 
+  // Flattens YAML structure into a Map[String, String]
   private def flattenYaml(yaml: Map[String, _]): Map[String, String] = yaml.flatMap {
     case (k, v: util.ArrayList[_]) =>
       List((k, v.asScala.mkString(",")))
@@ -76,5 +119,11 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     case (k, v) =>
       logger.warn(s"Unhandled config pair of type: ${k.getClass} -> ${v.getClass}")
       List((k, v.toString))
+  }
+
+  // Reader for freshly parsed YAML map, falling back to SystemPropertyReader
+  private class FreshYamlReader(flat: Map[String, String]) extends ConfigurationReader {
+    override def getConfigOption(key: String): Option[String] =
+      flat.get(key).orElse(SystemPropertyReader.getConfigOption(key))
   }
 }

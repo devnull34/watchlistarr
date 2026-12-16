@@ -25,7 +25,8 @@ class PlexUtilsSpec extends AnyFlatSpec with Matchers with PlexUtils with MockFa
     "The Test",
     List("imdb://tt11347692", "tmdb://95837", "tvdb://372848"),
     "show",
-    genres = List("Documentary", "Sport", "Drama")
+    genres = List("Documentary", "Sport", "Drama"),
+    year = Some(2020)
   )
 
   "PlexUtils" should "successfully fetch a watchlist from RSS feeds" in {

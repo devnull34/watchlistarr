@@ -6,7 +6,8 @@ private[sonarr] trait SonarrConversions {
   def toItem(series: SonarrSeries): Item = Item(
     series.title,
     List(series.imdbId.map("imdb://" + _), series.tvdbId.map("tvdb://" + _)).flatten,
-    "show"
+    "show",
+    year = series.year
   )
 
   def toItem(exclusion: SonarrExclusion): Item = Item(

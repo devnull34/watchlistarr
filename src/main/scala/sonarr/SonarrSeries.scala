@@ -1,6 +1,11 @@
 package sonarr
 
-private[sonarr] case class SonarrSeries(title: String, imdbId: Option[String], tvdbId: Option[Long])
+private[sonarr] case class SonarrSeries(
+    title: String,
+    imdbId: Option[String],
+    tvdbId: Option[Long],
+    year: Option[Int] = None
+)
 
 /** Entry of `GET /api/v3/importlistexclusion` (Sonarr v3/v4). `title` may be null on Sonarr v4. */
 private[sonarr] case class SonarrExclusion(title: Option[String], tvdbId: Option[Long])

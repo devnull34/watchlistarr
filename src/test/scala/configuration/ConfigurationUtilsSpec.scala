@@ -343,6 +343,10 @@ class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory 
     (mockConfigReader.getConfigOption _).expects(Keys.friendsExclude).returning(friendsExclude).anyNumberOfTimes()
     (mockConfigReader.getConfigOption _).expects(Keys.perUserTags).returning(perUserTags).anyNumberOfTimes()
     (mockConfigReader.getConfigOption _).expects(Keys.fullSyncInterval).returning(fullSyncInterval).anyNumberOfTimes()
+    (mockConfigReader.getConfigOption _).expects(Keys.radarrSkipUnreleased).returning(unset).anyNumberOfTimes()
+    (mockConfigReader.getConfigOption _).expects(Keys.metricsEnabled).returning(unset).anyNumberOfTimes()
+    (mockConfigReader.getConfigOption _).expects(Keys.metricsPort).returning(unset).anyNumberOfTimes()
+    (mockConfigReader.getConfigOption _).expects(Keys.runOnce).returning(unset).anyNumberOfTimes()
     mockConfigReader
   }
 

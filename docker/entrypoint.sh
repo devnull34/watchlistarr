@@ -38,6 +38,11 @@ MAPPINGS=(
   REFRESH_INTERVAL_SECONDS=interval.seconds
   HEALTHCHECK_FILE=healthcheck.file
   LOG_LEVEL=log.level
+  RADARR_SKIP_UNRELEASED=radarr.skipUnreleased
+  METRICS_ENABLED=metrics.enabled
+  METRICS_PORT=metrics.port
+  RUN_ONCE=run.once
+  LOG_FORMAT=log.format
 )
 
 for mapping in "${MAPPINGS[@]}"; do

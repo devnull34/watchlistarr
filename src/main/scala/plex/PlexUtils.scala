@@ -68,6 +68,34 @@ trait PlexUtils {
       }
     }
 
+  /** Pre-checks configured Plex tokens against `plex.tv/api/v2/user`. Returns `false` if all configured tokens are
+    * rejected with 401/403 (and logs an actionable error without exposing token values).
+    */
+  protected def checkTokens(client: HttpClient)(config: PlexConfiguration): IO[Boolean] =
+    if (config.plexTokens.isEmpty) IO.pure(true)
+    else
+      config.plexTokens.toList.zipWithIndex
+        .traverse { case (token, index) =>
+          val url = Uri
+            .unsafeFromString("https://plex.tv/api/v2/user")
+            .withQueryParam("X-Plex-Token", token)
+            .withQueryParam("X-Plex-Client-Identifier", "watchlistarr")
+
+          client.httpRequest(Method.GET, url).map {
+            case Right(_) => true
+            case Left(HttpError(status, _, _, _)) if status.code == 401 || status.code == 403 =>
+              logger.error(
+                s"Plex token #${index + 1} is expired or revoked (HTTP ${status.code}). " +
+                  "Refresh PLEX_TOKEN in your environment or config.yaml and restart or wait for hot-reload."
+              )
+              false
+            case Left(err) =>
+              logger.warn(s"Plex token pre-check failed for token #${index + 1} (transient error): $err")
+              true
+          }
+        }
+        .map(_.exists(identity))
+
   /** Watchlists of every configured token. A failing token (e.g. expired) is logged and skipped. */
   protected def getSelfWatchlist(config: PlexConfiguration, client: HttpClient): IO[Set[Item]] =
     config.plexTokens.toList.zipWithIndex
@@ -248,7 +276,8 @@ trait PlexUtils {
             i.title,
             metadata.flatMap(_.Guid.map(_.id)).distinct,
             i.`type`,
-            genres = metadata.flatMap(_.Genre.map(_.tag)).distinct
+            genres = metadata.flatMap(_.Genre.map(_.tag)).distinct,
+            year = i.year.orElse(metadata.flatMap(_.year).headOption)
           )
         )
   }

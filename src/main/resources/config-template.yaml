@@ -1,13 +1,9 @@
-## Watchlistarr Configuration
-## Uncomment the lines you would like to configure, then save this file and restart Watchlistarr
-
 #interval:
 ## How often do you want Watchlistarr to pull the latest from Plex? In general, 60-300 seconds is okay.
 ## If you're running this on a slower system (e.g. Raspberry Pi), you may want to increase this
 ## This is the RSS (Plex Pass) polling interval. Each poll waits this long plus a random 0-20% jitter.
 ## Without Plex Pass there is no RSS feed and only the periodic full sync (plex.fullSyncInterval) runs, see README
 #  seconds: 120
-
 
 #################################################################
 ## Sonarr Configuration
@@ -30,7 +26,7 @@
 ## Boolean flag to bypass tv shows that are on the Sonarr Exclusion List. DEFAULT: false
 #  bypassIgnored: false
 
-## The monitoring option tells Sonarr what episodes to monitor. (e.g. last season only, all, etc.)
+## The monitoring option tells Sonarr what episodes to monitor. (e.g. last season only, all, etc.).
 ## All possible values are under 'MonitorTypes' in sonarr.tv/docs/api. DEFAULT: all
 #  seasonMonitoring: all
 
@@ -42,7 +38,6 @@
 ## root folder / quality profile. DEFAULT: same as rootFolder / qualityProfile
 #  animeRootFolder: "/anime"
 #  animeQualityProfile: "Your Anime Quality Profile"
-
 
 #################################################################
 ## Radarr Configuration
@@ -69,7 +64,6 @@
 #  tags:
 #    - watchlistarr
 
-
 #################################################################
 ## Plex Configuration
 #################################################################
@@ -94,4 +88,10 @@
 
 ## How often the full sync (own watchlists via token, friends' watchlists, RSS) runs.
 ## A number is minutes, or use a duration such as "1 hour" / "45min". DEFAULT: 19
-#  fullSyncInterval: 19
+
+#metrics:
+#  enabled: true
+#  port: 9090
+
+run:
+  runOnce: false

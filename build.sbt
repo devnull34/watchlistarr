@@ -28,9 +28,11 @@ val slf4jVersion              = "2.0.17"
 val snakeYamlVersion          = "2.5"
 
 libraryDependencies ++= Seq(
-  "ch.qos.logback"      % "logback-classic"      % logbackVersion   % Runtime,
+  "ch.qos.logback"      % "logback-classic"      % logbackVersion,
   "org.slf4j"           % "slf4j-api"            % slf4jVersion,
   "org.http4s"         %% "http4s-ember-client"  % http4sVersion,
+  "org.http4s"         %% "http4s-ember-server"  % http4sVersion,
+  "org.http4s"         %% "http4s-dsl"           % http4sVersion,
   "org.http4s"         %% "http4s-circe"         % http4sVersion,
   "org.http4s"         %% "http4s-client"        % http4sVersion,
   "org.http4s"         %% "http4s-core"          % http4sVersion,
@@ -43,7 +45,6 @@ libraryDependencies ++= Seq(
   "org.yaml"            % "snakeyaml"            % snakeYamlVersion,
   "com.github.blemale" %% "scaffeine"            % scaffeineVersion,
   "io.circe"           %% "circe-parser"         % circeVersion     % Test,
-  "org.http4s"         %% "http4s-dsl"           % http4sVersion    % Test,
   "org.scalamock"      %% "scalamock"            % scalamockVersion % Test,
   "org.scalatest"      %% "scalatest"            % scalatestVersion % Test
 )

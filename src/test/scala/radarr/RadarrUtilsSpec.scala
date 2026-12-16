@@ -46,10 +46,10 @@ class RadarrUtilsSpec extends AnyFlatSpec with Matchers with RadarrUtils with Mo
     val result = eitherResult.getOrElse(Set.empty)
     result.size shouldBe 157
     result.find(_.title == "Moonlight") shouldBe Some(
-      Item("Moonlight", List("imdb://tt4975722", "tmdb://376867"), "movie")
+      Item("Moonlight", List("imdb://tt4975722", "tmdb://376867"), "movie", year = Some(2016))
     )
     result.find(_.title == "Oculus") shouldBe Some(
-      Item("Oculus", List("imdb://tt2388715", "tmdb://157547"), "movie")
+      Item("Oculus", List("imdb://tt2388715", "tmdb://157547"), "movie", year = Some(2013))
     )
     // Check that exclusions are added
     result.find(_.title == "Monty Python and the Holy Grail") shouldBe Some(

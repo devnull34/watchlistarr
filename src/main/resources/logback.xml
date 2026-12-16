@@ -3,9 +3,7 @@
     <variable name="LEVEL" value="${log.level:-${LOG_LEVEL:-INFO}}"/>
 
     <appender name="STDOUT" class="ch.qos.logback.core.ConsoleAppender">
-        <encoder>
-            <pattern>%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n</pattern>
-        </encoder>
+        <encoder class="logging.ConfigurableConsoleEncoder"/>
     </appender>
 
     <!-- http4s/fs2 internals are very chatty at DEBUG; keep them at INFO unless explicitly changed -->

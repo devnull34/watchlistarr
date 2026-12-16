@@ -6,7 +6,8 @@ private[radarr] trait RadarrConversions {
   def toItem(movie: RadarrMovie): Item = Item(
     movie.title,
     List(movie.imdbId.map("imdb://" + _), movie.tmdbId.map("tmdb://" + _)).flatten,
-    "movie"
+    "movie",
+    year = movie.year
   )
 
   def toItem(exclusion: RadarrMovieExclusion): Item = Item(

@@ -12,7 +12,8 @@ case class Item(
     guids: List[String],
     category: String,
     genres: List[String] = List.empty,
-    users: Set[String] = Set.empty
+    users: Set[String] = Set.empty,
+    year: Option[Int] = None
 ) {
   def getTvdbId: Option[Long] = idFor("tvdb://")
 
@@ -25,12 +26,20 @@ case class Item(
 
   def matches(that: Item): Boolean = that.category == category && that.guids.exists(guids.contains)
 
+  /** Matches by canonical external ID, or by normalized title + exact release year when both have a year. */
+  def matchesDuplicate(that: Item): Boolean =
+    matches(that) || (that.category == category && year.isDefined && year == that.year &&
+      Item.normalizeTitle(title).nonEmpty && Item.normalizeTitle(title) == Item.normalizeTitle(that.title))
+
   private def idFor(prefix: String): Option[Long] =
     guids.find(_.startsWith(prefix)).flatMap(_.stripPrefix(prefix).toLongOption)
 }
 
 object Item {
   private val CanonicalPrefixes = List("imdb://", "tmdb://", "tvdb://")
+
+  def normalizeTitle(title: String): String =
+    title.toLowerCase.replaceAll("[^a-z0-9]", "")
 
   /** Merges items of the same category that share any canonical external ID (e.g. the same movie found in the self
     * watchlist, a friend's watchlist and an RSS feed), so it is only sent to Sonarr/Radarr once. GUIDs, genres and
