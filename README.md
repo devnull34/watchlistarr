@@ -1,60 +1,94 @@
-# Watchlistarr
+<div align="center">
+  <img src="assets/logo.png" alt="Watchlistarr" width="128" />
+  <h1>Watchlistarr</h1>
+  <p>Sync Plex watchlists (self and friends) to Sonarr and Radarr.</p>
+</div>
 
-<img src="watchlistarr.png" alt="Alternate Text" width="240"/>
+---
 
-Sync plex watchlists in realtime with Sonarr and Radarr.
+Watchlistarr bridges Plex watchlists with your `*arr` stack as a lightweight headless service. It combines Plex Pass RSS feeds for low-latency updates with Plex GraphQL and metadata APIs for full-history and friend watchlist coverage.
 
-![watchlistarr-gif](https://github.com/nylonee/watchlistarr/assets/4732553/3ff083f2-5c5d-411b-8280-ea76958542bf)
+## Features
 
-## How it works
+- **Real-time + Full Sync** — Polls Plex Pass RSS feeds on a jittered interval (`REFRESH_INTERVAL_SECONDS`) and runs periodic full syncs (`PLEX_FULL_SYNC_INTERVAL`, default `19` min) across your own tokens and friends. Falls back cleanly to periodic full sync without Plex Pass.
+- **Sonarr v4+ & Radarr v5–v7+ Ready** — Speaks `/api/v3` including Sonarr v4+ (where `/api/v3/languageprofile` was removed) and Radarr v5–v7+. Either Sonarr or Radarr can be omitted for movies-only or TV-only setups.
+- **Friend Filtering & Per-User Tags** — Filter synced friends with `plex.friends.include` / `plex.friends.exclude` and optionally tag added media with the requesting user's Plex username (`PLEX_PER_USER_TAGS`).
+- **Anime Routing** — Automatically detects Plex `Anime` genre shows and routes them with `seriesType: "anime"` to `SONARR_ANIME_ROOT_FOLDER` and `SONARR_ANIME_QUALITY_PROFILE`.
+- **Exclusion List Support** — Respects Sonarr and Radarr import exclusions when `SONARR_BYPASS_IGNORED` / `RADARR_BYPASS_IGNORED` are enabled.
+- **Hardened Runtime** — Runs on Eclipse Temurin Java 25 Alpine with container-aware memory limits, per-host API credential scoping, bounded HTTP/metadata caches, and a built-in Docker `HEALTHCHECK`.
 
-There are several ways of fetching watchlist information from Plex
+## Docker Compose
 
-| Method                                  | Pros                                                                    | Cons                                                                                                           | Supported by Watchlistarr | Supported by Overseer/Ombi   | Supported by Sonarr/Radarr             |
-|-----------------------------------------|-------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------|---------------------------|------------------------------|----------------------------------------|
-| Plex Watchlist RSS Feeds                | Fast and instantly updated, can create one for self and one for friends | Will only show the most recent 50 movies/shows, currently broken                                               | Yes                       | X                            | Only for self, refreshes every 6 hours |
-| Plex Watchlist Metadata                 | Can fetch the full watchlist for the user                               | Need a plex token for each user who wants to have their watchlist synced, Plex token expires after a few months | Yes                       | Yes, up to ~20 min intervals | X                                      |
-| Plex Watchlist GraphQL Call             | Can fetch the full watchlist for every friend of the main user          | Slow, relies on main user providing a plex token                                                               | Yes                       | X                            | X                                      |
-| Plex Watchlist Metadata for other users | Can fetch the full watchlist for every user who provides a token        | Difficult to ask every user to generate a Plex token, or log into a service                                    | Yes                       | Yes, up to ~20 min intervals | X                                      |
-
-In order to fully integrate with Plex Watchlists, Watchlistarr uses a combination of multiple methods to ensure that it
-does a comprehensive, yet fast real-time sync.
-
-### Requirements
-
-* Plex Pass Subscription (Recommended, otherwise see "Plex Pass Alternative" section below)
-* Sonarr v3 or higher (Sonarr v4, including nightly/develop builds, is fully supported; optional if using Radarr only)
-* Radarr v3 or higher (Radarr v5, v6 and v7+ are fully supported; optional if using Sonarr only)
-* Friends' Watchlists [Account Visibility](https://app.plex.tv/desktop/#!/settings/account) must be changed to 'Friends
-  Only' or 'Friends of Friends'
-* Docker or Java 25 (image uses Eclipse Temurin 25 JRE Alpine)
-* Plex Token (see [here](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/))
-
-## Getting Started
-See [Configuration](CONFIGURATION.md) for steps on getting started and configuring Watchlistarr
-
-## Plex Pass Alternative
-
-The Plex Pass subscription is required to generate the RSS Feed URLs. Without a Plex Pass, the normal API calls are too
-heavy-hitting on Plex's servers.
-
-If the app detects that you are not a Plex Pass user (i.e. the app tries to generate an RSS URL, and it fails), it will
-fall back into a periodic sync.
-
-The periodic sync will run every 19 minutes, ignoring the configuration for REFRESH_INTERVAL_SECONDS
-
-All other settings will still be valid
-
-## Developers Corner
-
-Build the docker image:
-
-```
-docker build -t nylonee/watchlistarr:latest -f docker/Dockerfile .
+```yaml
+services:
+  watchlistarr:
+    image: ghcr.io/devnull34/watchlistarr:latest
+    container_name: watchlistarr
+    restart: unless-stopped
+    environment:
+      PLEX_TOKEN: your-plex-token
+      SONARR_BASE_URL: http://sonarr:8989
+      SONARR_API_KEY: your-sonarr-api-key
+      RADARR_BASE_URL: http://radarr:7878
+      RADARR_API_KEY: your-radarr-api-key
+      REFRESH_INTERVAL_SECONDS: 120
+      # SONARR_ANIME_ROOT_FOLDER: /anime
+      # SONARR_ANIME_QUALITY_PROFILE: Anime
+      # PLEX_PER_USER_TAGS: "true"
+      # LOG_LEVEL: INFO
+    volumes:
+      - ./config:/app/config
 ```
 
-Run the docker image:
+> [!NOTE]
+> `config.yaml` inside `/app/config` takes precedence over environment variables. On first run with an empty `/app/config`, Watchlistarr writes a commented [config-template.yaml](src/main/resources/config-template.yaml) for you.
 
+## How Sync Works
+
+| Method | Scope | Latency | Notes |
+|---|---|---|---|
+| **Plex Watchlist RSS** | Self + Friends | Seconds | Requires Plex Pass; capped at the 50 most recent items |
+| **Plex GraphQL** | Friends | Periodic (`19` min default) | Full friend watchlists using only the main `PLEX_TOKEN` |
+| **Plex Metadata API** | Self (per token) | Periodic (`19` min default) | Full watchlist for each configured `PLEX_TOKEN` |
+
+## Common Environment Variables
+
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `PLEX_TOKEN` | Yes | — | One or more Plex tokens (comma-separated) |
+| `SONARR_BASE_URL` | No* | `localhost:8989` | Sonarr URL including scheme, port, and any base path |
+| `SONARR_API_KEY` | No* | — | Sonarr API key (omit for movies-only) |
+| `RADARR_BASE_URL` | No* | `localhost:7878` | Radarr URL including scheme, port, and any base path |
+| `RADARR_API_KEY` | No* | — | Radarr API key (omit for TV-only) |
+| `REFRESH_INTERVAL_SECONDS` | No | `60` | RSS poll interval in seconds (+ 0–20% jitter) |
+| `PLEX_FULL_SYNC_INTERVAL` | No | `19` | Full sync interval (minutes or duration like `1 hour`) |
+| `SKIP_FRIEND_SYNC` | No | `false` | Sync only your own token watchlists |
+| `PLEX_PER_USER_TAGS` | No | `false` | Tag added media with the requesting friend's username |
+| `LOG_LEVEL` | No | `INFO` | Logging verbosity (`INFO`, `DEBUG`, `WARN`, `ERROR`) |
+
+*\*At least one of `SONARR_API_KEY` or `RADARR_API_KEY` is required.*
+
+For all YAML and environment options (`sonarr.tags`, `sonarr.seasonMonitoring`, `plex.friends.include`/`exclude`, `radarr.availability`, etc.), see [CONFIGURATION.md](CONFIGURATION.md) and [config-template.yaml](src/main/resources/config-template.yaml).
+
+## Requirements
+
+- **Plex Token** ([finding an authentication token](https://support.plex.tv/articles/204059436-finding-an-authentication-token-x-plex-token/)) and Plex Pass for RSS sync
+- **Friends' Watchlist Visibility** set to **Friends Only** or **Friends of Friends** in [Plex Account Settings](https://app.plex.tv/desktop/#!/settings/account)
+- **Sonarr v3+** (v4 / nightly supported) and/or **Radarr v3+** (v5–v7+ supported)
+- **Docker** or **Java 25** (image runs `eclipse-temurin:25-jre-alpine`)
+
+## Build & Test
+
+```bash
+sbt test
+docker build -t watchlistarr:local -f docker/Dockerfile .
 ```
-docker run nylonee/watchlistarr
-```
+
+## Assets
+
+- [assets/logo.png](assets/logo.png) — 512×512 transparent PNG logo
+- [assets/icon.png](assets/icon.png) — 128×128 transparent PNG for custom dashboard/app icons
+
+## Links
+
+- [Configuration Guide](CONFIGURATION.md) · [Changelog](CHANGELOG.md) · [License](LICENSE.md)
