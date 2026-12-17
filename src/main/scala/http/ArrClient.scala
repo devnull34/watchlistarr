@@ -47,7 +47,7 @@ object ArrClient {
   def tagLabel(name: String): String =
     name.toLowerCase.replaceAll("[^a-z0-9-]+", "-").replaceAll("-{2,}", "-").stripPrefix("-").stripSuffix("-")
 
-  /** Maps the result of an add request to an [[Outcome]]. A 400 "already been added" validation error (another sync or
+  /** Maps the result of an add request to an [[model.Outcome]]. A 400 "already been added" validation error (another sync or
     * user added it first) is treated as present rather than as a failure.
     */
   def addOutcome(app: String, description: String)(result: Either[Throwable, Json]): Outcome = result match {

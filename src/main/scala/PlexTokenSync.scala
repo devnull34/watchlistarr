@@ -4,6 +4,7 @@ import cats.syntax.all._
 import configuration.{Configuration, InstanceRouting, MediaServerConfig}
 import http.HttpClient
 import model.{Item, Outcome}
+import monitoring.Metrics
 import notifications.Notifier
 import org.slf4j.LoggerFactory
 import plex.PlexUtils

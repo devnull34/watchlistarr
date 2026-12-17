@@ -37,13 +37,18 @@ object ConfigurationUtils {
 
     val sonarrTargets = instanceTargets(opt)(Keys.sonarrPrefix, Keys.sonarrInstancesPrefix)
     val radarrTargets = instanceTargets(opt)(Keys.radarrPrefix, Keys.radarrInstancesPrefix)
+    val webui         = parseWebUi(configReader)
+    val noTargets     = sonarrTargets.isEmpty && radarrTargets.isEmpty
 
     val config = for {
       _ <- IO.raiseError(
         new IllegalArgumentException(
           "Neither a Sonarr nor a Radarr API key is configured, at least one of them is required"
         )
-      ).whenA(sonarrTargets.isEmpty && radarrTargets.isEmpty)
+      ).whenA(noTargets && !webui.enabled)
+      _ <- IO(
+        logger.warn("Neither a Sonarr nor a Radarr API key is configured yet, finish the setup in the Web UI. Sync is paused.")
+      ).whenA(noTargets && webui.enabled)
       sonarr <- sonarrTargets.traverse(getSonarrConfig(configReader, client, startupRetryDelays))
       _      <- IO(logger.info("No Sonarr API key configured, shows will not be synced")).whenA(sonarr.isEmpty)
       radarr <- radarrTargets.traverse(getRadarrConfig(configReader, client, startupRetryDelays))
@@ -70,10 +75,58 @@ object ConfigurationUtils {
       metricsPort = opt(Keys.metricsPort).flatMap(_.toIntOption).getOrElse(9090),
       runOnce = bool(Keys.runOnce),
       notifications = parseNotifications(configReader),
-      mediaServers = parseMediaServers(configReader)
+      mediaServers = parseMediaServers(configReader),
+      webui = webui,
+      logLevel = opt(Keys.logLevel),
+      logFormat = opt(Keys.logFormat)
     )
 
     config.flatTap(c => IO(logger.info(ConfigurationRedactor.redactToString(c))))
+  }
+
+  /** Configuration built without any network call: no Sonarr/Radarr instances (so sync stays paused) and no RSS feeds.
+    * Used to bring the Web UI up immediately while the real configuration is probed in the background, or when it fails.
+    */
+  def bootstrap(configReader: ConfigurationReader): Configuration = {
+    val opt = optReader(configReader)
+    Configuration(
+      refreshInterval = opt(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds,
+      fullSyncInterval = parseFullSyncInterval(opt(Keys.fullSyncInterval)),
+      sonarrInstances = Nil,
+      radarrInstances = Nil,
+      plexConfiguration = PlexConfiguration(
+        Set.empty,
+        parseList(opt(Keys.plexToken)),
+        opt(Keys.skipFriendSync).flatMap(_.toBooleanOption).getOrElse(false),
+        friendsInclude = parseList(opt(Keys.friendsInclude)),
+        friendsExclude = parseList(opt(Keys.friendsExclude)),
+        perUserTags = opt(Keys.perUserTags).flatMap(_.toBooleanOption).getOrElse(false)
+      ),
+      metricsEnabled = opt(Keys.metricsEnabled).flatMap(_.toBooleanOption).getOrElse(true),
+      metricsPort = opt(Keys.metricsPort).flatMap(_.toIntOption).getOrElse(9090),
+      runOnce = opt(Keys.runOnce).flatMap(_.toBooleanOption).getOrElse(false),
+      notifications = parseNotifications(configReader),
+      mediaServers = parseMediaServers(configReader),
+      webui = parseWebUi(configReader),
+      logLevel = opt(Keys.logLevel),
+      logFormat = opt(Keys.logFormat)
+    )
+  }
+
+  /** `webui.*` settings. The HTTP port falls back to `metrics.port` (METRICS_PORT), then 9090. */
+  def parseWebUi(configReader: ConfigurationReader): WebUiConfiguration = {
+    val opt                                 = optReader(configReader)
+    def flag(key: String, default: Boolean) = opt(key).flatMap(_.toBooleanOption).getOrElse(default)
+    def port(key: String): Option[Int]      = opt(key).flatMap(_.toIntOption).filter(p => p > 0 && p < 65536)
+    WebUiConfiguration(
+      enabled = flag(Keys.webuiEnabled, default = false),
+      httpEnabled = flag(Keys.webuiHttpEnabled, default = true),
+      httpPort = port(Keys.webuiHttpPort).orElse(port(Keys.metricsPort)).getOrElse(9090),
+      httpsEnabled = flag(Keys.webuiHttpsEnabled, default = false),
+      httpsPort = port(Keys.webuiHttpsPort).getOrElse(9443),
+      tlsKeystorePath = opt(Keys.webuiTlsKeystorePath),
+      tlsKeystorePassword = opt(Keys.webuiTlsKeystorePassword)
+    )
   }
 
   /** Trimmed, non-empty config value lookup. */

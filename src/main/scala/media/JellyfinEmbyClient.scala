@@ -45,7 +45,7 @@ private[media] object MediaServerItem {
   }
 }
 
-/** Reads user favorites from Jellyfin and Emby (both expose the same API) and converts them into [[Item]]s. */
+/** Reads user favorites from Jellyfin and Emby (both expose the same API) and converts them into [[model.Item]]s. */
 final class JellyfinEmbyClient(client: Client[IO]) {
 
   private val logger = LoggerFactory.getLogger(getClass)

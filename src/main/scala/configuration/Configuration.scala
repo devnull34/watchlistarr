@@ -5,7 +5,8 @@ import org.http4s.Uri
 
 import scala.concurrent.duration.FiniteDuration
 
-/** At least one Sonarr or Radarr instance is always configured.
+/** At least one Sonarr or Radarr instance is configured, unless the Web UI is enabled: then the app also starts with
+  * an empty configuration so the user can finish the setup in the browser (see [[syncReady]]).
   *
   * @param sonarrInstances
   *   every configured Sonarr instance (legacy `sonarr:` block first, then `sonarrInstances:`)
@@ -24,8 +25,14 @@ case class Configuration(
     metricsPort: Int = 9090,
     runOnce: Boolean = false,
     notifications: NotificationConfiguration = NotificationConfiguration(),
-    mediaServers: List[MediaServerConfig] = Nil
+    mediaServers: List[MediaServerConfig] = Nil,
+    webui: WebUiConfiguration = WebUiConfiguration(),
+    logLevel: Option[String] = None,
+    logFormat: Option[String] = None
 ) {
+
+  /** Whether there is anything to sync to: at least one Sonarr or Radarr instance. */
+  def syncReady: Boolean = sonarrInstances.nonEmpty || radarrInstances.nonEmpty
 
   /** The first (primary) Sonarr instance, for single-instance call sites. */
   def sonarrConfiguration: Option[SonarrConfiguration] = sonarrInstances.headOption
@@ -170,3 +177,19 @@ case class PlexConfiguration(
     (friendsInclude.isEmpty || friendsInclude.exists(_.equalsIgnoreCase(username))) &&
       !friendsExclude.exists(_.equalsIgnoreCase(username))
 }
+
+/** Built-in HTTP/HTTPS server settings. `/metrics` and `/healthz` are always served on the HTTP port; the Web UI and its
+  * `/api` routes only when `enabled`.
+  *
+  * @param tlsKeystorePath
+  *   PKCS12 keystore for HTTPS. When unset or missing, a self-signed keystore is generated (`config/watchlistarr.p12`)
+  */
+case class WebUiConfiguration(
+    enabled: Boolean = false,
+    httpEnabled: Boolean = true,
+    httpPort: Int = 9090,
+    httpsEnabled: Boolean = false,
+    httpsPort: Int = 9443,
+    tlsKeystorePath: Option[String] = None,
+    tlsKeystorePassword: Option[String] = None
+)

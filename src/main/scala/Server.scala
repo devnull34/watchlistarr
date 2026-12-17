@@ -1,13 +1,15 @@
 import cats.effect._
-import cats.effect.std.Random
+import cats.effect.std.{Queue, Random}
 import cats.syntax.all._
-import configuration.{Configuration, ConfigurationUtils, FileAndSystemPropertyReader}
+import configuration.{ConfigReloader, Configuration, ConfigurationUtils, FileAndSystemPropertyReader, NotificationConfiguration}
 import http.HttpClient
 import media.JellyfinEmbyClient
 import model.Item
+import monitoring.{Health, Metrics, MetricsServer}
 import notifications.NotificationService
 import org.http4s.client.Client
 import org.slf4j.LoggerFactory
+import web.{AuthService, SyncStatus, WebRoutes, WebServer}
 
 import java.nio.channels.ClosedChannelException
 import scala.concurrent.duration._
@@ -34,6 +36,7 @@ object Server extends IOApp {
     HttpClient.rawResource.use { rawClient =>
       val httpClient = HttpClient.fromClient(rawClient)
       val services   = SyncServices(httpClient, rawClient)
+      val reader     = FileAndSystemPropertyReader
       for {
         v <- version
         _ <- IO {
@@ -43,14 +46,19 @@ object Server extends IOApp {
               s"maxHeap=${rt.maxMemory / (1024 * 1024)}MB, cpus=${rt.availableProcessors}"
           )
         }
-        config <- ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient)
-        _ <- Health.touch
+        bootstrap = ConfigurationUtils.bootstrap(reader)
+        _       <- ConfigReloader.applyLogLevel(bootstrap.logLevel)
+        _       <- Health.touch
         metrics <- Metrics.create
-        _ <- if (oneShot || config.runOnce) {
-          runOnce(config, services, metrics)
-        } else {
-          runServer(config, services, metrics, v)
-        }
+        _ <-
+          if (oneShot || bootstrap.runOnce)
+            ConfigurationUtils.create(reader, httpClient).flatMap(runOnce(_, services, metrics))
+          else if (bootstrap.webui.enabled)
+            // Bring the Web UI up immediately, even with an empty or broken config; the real configuration (which probes
+            // Sonarr/Radarr) is loaded in the background and sync starts once it is valid.
+            runServer(bootstrap, services, metrics, v, loadInBackground = true)
+          else
+            ConfigurationUtils.create(reader, httpClient).flatMap(runServer(_, services, metrics, v, loadInBackground = false))
       } yield ExitCode.Success
     }
   }
@@ -60,13 +68,13 @@ object Server extends IOApp {
     private val mediaServers = new JellyfinEmbyClient(rawClient)
 
     def runFull(config: Configuration, metrics: Option[Metrics]): IO[Boolean] =
-      PlexTokenSync.runFull(config, httpClient, metrics, notifier(config), mediaServers.fetchFavorites)
+      PlexTokenSync.runFull(config, httpClient, metrics, notifier(config.notifications), mediaServers.fetchFavorites)
 
     def runRss(config: Configuration, previous: Ref[IO, Set[Item]]): IO[Boolean] =
-      PlexTokenSync.runRss(config, httpClient, previous, None, notifier(config))
+      PlexTokenSync.runRss(config, httpClient, previous, None, notifier(config.notifications))
 
-    private def notifier(config: Configuration): NotificationService =
-      new NotificationService(config.notifications, rawClient)
+    def notifier(config: NotificationConfiguration): NotificationService =
+      new NotificationService(config, rawClient)
   }
 
   private def runOnce(config: Configuration, services: SyncServices, metrics: Metrics): IO[Unit] =
@@ -79,87 +87,125 @@ object Server extends IOApp {
       }
     } yield ()
 
-  private def runServer(config: Configuration, services: SyncServices, metrics: Metrics, version: String): IO[Unit] = {
-    val httpClient = services.httpClient
-
-    val sonarrEnabled = config.sonarrInstances.nonEmpty
-    val radarrEnabled = config.radarrInstances.nonEmpty
-
-    val serverResource = MetricsServer.resource(config.metricsPort, metrics, version, sonarrEnabled, radarrEnabled)
-
-    serverResource.use { _ =>
-      for {
-        random <- Random.scalaUtilRandom[IO]
-        configRef <- Ref.of[IO, Configuration](config)
-        lastModRef <- Ref.of[IO, Option[Long]](FileAndSystemPropertyReader.lastModifiedMillis)
-        lastRss <- Ref.of[IO, Set[Item]](Set.empty)
-
-        rssSync <-
-          if (config.plexConfiguration.plexWatchlistUrls.isEmpty)
-            IO(logger.info("No Plex RSS feeds available, RSS sync disabled")).as(List.empty[IO[Unit]])
-          else IO.pure(List(repeat("Plex RSS sync")(
-            configRef.get.flatMap(c => services.runRss(c, lastRss)),
-            configRef.get.map(_.refreshInterval),
-            random
-          )))
-
-        _ <- (List[IO[Unit]](
-          repeat("Plex token ping")(
-            configRef.get.flatMap(c => PingTokenSync.run(c, httpClient).as(false)),
-            IO.pure(24.hours),
-            random
-          ),
-          repeat("Plex full sync")(
-            configRef.get.flatMap(c => services.runFull(c, Some(metrics))),
-            configRef.get.map(_.fullSyncInterval),
-            random
-          ),
-          repeat("Config hot-reload")(
-            maybeReloadConfig(configRef, lastModRef, httpClient).as(false),
-            IO.pure(30.seconds),
-            random
-          )
-        ) ++ rssSync).parSequence_
-      } yield ()
-    }
-  }
-
-  private def maybeReloadConfig(
-    configRef: Ref[IO, Configuration],
-    lastModRef: Ref[IO, Option[Long]],
-    httpClient: HttpClient
+  private def runServer(
+      initial: Configuration,
+      services: SyncServices,
+      metrics: Metrics,
+      version: String,
+      loadInBackground: Boolean
   ): IO[Unit] = {
-    val currentLastMod = FileAndSystemPropertyReader.lastModifiedMillis
-    lastModRef.get.flatMap {
-      case last if currentLastMod == last => IO.unit
-      case _ =>
-        FileAndSystemPropertyReader.readFresh() match {
-          case Right(reader) =>
-            ConfigurationUtils.create(reader, httpClient).attempt.flatMap {
-              case Right(newConfig) =>
-                configRef.set(newConfig) >>
-                  lastModRef.set(currentLastMod) >>
-                  IO(logger.info("Reloaded configuration from config.yaml"))
-              case Left(err) =>
-                lastModRef.set(currentLastMod) >>
-                  IO(logger.error("Failed to reload config.yaml, keeping previous configuration", err))
+    val httpClient = services.httpClient
+    val configFile = FileAndSystemPropertyReader.configFile.getAbsoluteFile
+    val configDir  = configFile.getParentFile
+
+    for {
+      random     <- Random.scalaUtilRandom[IO]
+      configRef  <- Ref.of[IO, Configuration](initial)
+      syncStatus <- Ref.of[IO, SyncStatus](SyncStatus())
+      wake       <- Queue.dropping[IO, Unit](1)
+      lastRss    <- Ref.of[IO, Set[Item]](Set.empty)
+      trigger     = wake.offer(())
+      reloader <- ConfigReloader.create(
+        configFile,
+        configRef,
+        httpClient,
+        onApplied = _ => syncStatus.update(_.copy(configError = None)) >> trigger,
+        onFailed = err => syncStatus.update(_.copy(configError = Some(err.message)))
+      )
+      webRoutes <-
+        if (!initial.webui.enabled) IO.pure(None)
+        else
+          AuthService.create(configDir.toPath.resolve("auth.json")).map { auth =>
+            Some(
+              new WebRoutes(auth, reloader, trigger, syncStatus, metrics, services.notifier, version, initial.webui).routes
+            )
+          }
+      monitoringRoutes = MetricsServer.dynamicRoutes(
+        metrics,
+        version,
+        configRef.get.map(c => (c.sonarrInstances.nonEmpty, c.radarrInstances.nonEmpty))
+      )
+      _ <- WebServer.resource(initial.webui, configDir, WebServer.app(monitoringRoutes, webRoutes)).use { _ =>
+        val backgroundLoad =
+          ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient).attempt.flatMap {
+            case Right(loaded) =>
+              // A configuration saved from the Web UI meanwhile wins over this (older) startup snapshot
+              configRef.modify(current => if (current eq initial) (loaded, true) else (current, false)).flatMap { set =>
+                (syncStatus.update(_.copy(configError = None)) >> trigger).whenA(set)
+              }
+            case Left(err) =>
+              val msg = Option(err.getMessage).getOrElse(err.toString)
+              syncStatus.update(_.copy(configError = Some(msg))) >>
+                IO(logger.error(s"Configuration is incomplete or invalid, sync is paused until it is fixed in the Web UI: $msg"))
+          }
+
+        val fullSync: IO[Boolean] = configRef.get.flatMap { c =>
+          if (!c.syncReady) IO(logger.debug("Full sync paused: no Sonarr or Radarr instance configured")).as(false)
+          else
+            (syncStatus.update(_.copy(running = true)) >> services.runFull(c, Some(metrics))).attempt.flatMap { result =>
+              IO.realTime.flatMap { now =>
+                val (ok, error) = result match {
+                  case Right(true)  => (true, None)
+                  case Right(false) => (false, Some("Full sync failed, see the logs for details"))
+                  case Left(err)    => (false, Some(Option(err.getMessage).getOrElse(err.toString)))
+                }
+                syncStatus.update(
+                  _.copy(
+                    running = false,
+                    lastSyncAt = Some(now.toMillis),
+                    lastSyncOutcome = Some(if (ok) "success" else "failure"),
+                    lastError = error
+                  )
+                ) >> IO.fromEither(result)
+              }
             }
-          case Left(err) =>
-            lastModRef.set(currentLastMod) >>
-              IO(logger.error("Failed to read config.yaml, keeping previous configuration", err))
         }
-    }
+
+        val rssSync: IO[Boolean] = configRef.get.flatMap { c =>
+          if (!c.syncReady || c.plexConfiguration.plexWatchlistUrls.isEmpty) IO.pure(false)
+          else services.runRss(c, lastRss)
+        }
+
+        for {
+          _ <- IO(logger.info("No Plex RSS feeds available, RSS sync disabled")).whenA(
+            !loadInBackground && initial.plexConfiguration.plexWatchlistUrls.isEmpty
+          )
+          _ <- backgroundLoad.start.whenA(loadInBackground)
+          _ <- List[IO[Unit]](
+            repeat("Plex token ping")(
+              configRef.get.flatMap { c =>
+                if (c.plexConfiguration.plexTokens.isEmpty) IO.pure(false) else PingTokenSync.run(c, httpClient).as(false)
+              },
+              IO.pure(24.hours),
+              random
+            ),
+            repeat("Plex full sync")(fullSync, configRef.get.map(_.fullSyncInterval), random, wake = Some(wake)),
+            repeat("Plex RSS sync")(rssSync, configRef.get.map(_.refreshInterval), random),
+            repeat("Config hot-reload")(reloader.reloadIfChanged.as(false), IO.pure(30.seconds), random)
+          ).parSequence_
+        } yield ()
+      }
+    } yield ()
   }
 
   /** Runs `task` forever with `delay` between runs, refreshing the health marker after each successful cycle.
-    * `foreverM` is constant space, and unexpected errors are logged so one bad cycle never kills the loop.
+    * `foreverM` is constant space, and unexpected errors are logged so one bad cycle never kills the loop. An element
+    * offered to `wake` ends the current delay early (e.g. "Sync now" in the Web UI, or a newly applied configuration).
     */
-  private def repeat(name: String)(task: IO[Boolean], delay: IO[FiniteDuration], random: Random[IO]): IO[Nothing] = {
+  private def repeat(name: String)(
+      task: IO[Boolean],
+      delay: IO[FiniteDuration],
+      random: Random[IO],
+      wake: Option[Queue[IO, Unit]] = None
+  ): IO[Nothing] = {
     val jitteredDelay = delay.flatMap { d =>
       random.nextLongBounded(math.max(1L, d.toMillis / 5)).map(j => d + j.millis)
     }
+    val pause = jitteredDelay.flatMap { d =>
+      wake.fold(IO.sleep(d))(q => IO.race(IO.sleep(d), q.take).void)
+    }
     (task
       .flatMap(Health.touch.whenA(_))
-      .handleErrorWith(err => IO(logger.error(s"$name failed unexpectedly", err))) >> jitteredDelay.flatMap(IO.sleep)).foreverM
+      .handleErrorWith(err => IO(logger.error(s"$name failed unexpectedly", err))) >> pause).foreverM
   }
 }

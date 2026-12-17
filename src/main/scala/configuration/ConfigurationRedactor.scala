@@ -26,8 +26,18 @@ object ConfigurationRedactor {
        |    perUserTags: ${plex.perUserTags}
        |
        |${mediaServerSection(config.mediaServers)}
-       |${notificationSection(config.notifications)}""".stripMargin
+       |${notificationSection(config.notifications)}
+       |${webUiSection(config.webui)}""".stripMargin
   }
+
+  private def webUiSection(w: WebUiConfiguration): String =
+    s"""  WebUiConfiguration:
+       |    enabled: ${w.enabled}
+       |    http: ${if (w.httpEnabled) s"port ${w.httpPort}" else "disabled"}
+       |    https: ${if (w.httpsEnabled) s"port ${w.httpsPort}" else "disabled"}
+       |    tlsKeystorePath: ${w.tlsKeystorePath.getOrElse("auto-generated")}
+       |    tlsKeystorePassword: ${w.tlsKeystorePassword.fold("not set")(_ => Redacted)}
+       |""".stripMargin
 
   private def sonarrSection(instances: List[SonarrConfiguration]): String =
     if (instances.isEmpty) "  SonarrConfiguration: not configured (shows will be skipped)\n"

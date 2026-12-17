@@ -152,5 +152,21 @@
 #  enabled: true
 #  port: 9090
 
+#################################################################
+## Web UI / HTTP / HTTPS (optional)
+## With the Web UI enabled, watchlistarr starts even without Sonarr/Radarr keys so you can set everything up in the
+## browser. /metrics and /healthz are always served without authentication.
+#################################################################
+
+#webui:
+#  enabled: true
+#  httpEnabled: true
+#  httpPort: 9090
+#  httpsEnabled: false
+#  httpsPort: 9443
+## PKCS12 keystore. When missing, a self-signed one is generated at config/watchlistarr.p12
+#  tlsKeystorePath: "/app/config/watchlistarr.p12"
+#  tlsKeystorePassword: "watchlistarr"
+
 run:
   runOnce: false

@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>watchlistarr</title>
+  <link rel="icon" type="image/png" href="/icon.png">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="view-loading" class="view center-view">
+    <div class="muted">Loading...</div>
+  </div>
+
+  <div id="view-setup" class="view center-view hidden">
+    <form id="setup-form" class="card auth-card" autocomplete="on">
+      <img src="/icon.png" alt="" class="auth-icon">
+      <h1>watchlistarr</h1>
+      <p class="muted">Create the administrator account. Credentials are stored hashed in <code>config/auth.json</code>.</p>
+      <label>Username<input name="username" type="text" autocomplete="username" required maxlength="64"></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" required minlength="6"></label>
+      <div class="banner hidden" data-banner></div>
+      <button type="submit" class="btn primary">Create account</button>
+    </form>
+  </div>
+
+  <div id="view-login" class="view center-view hidden">
+    <form id="login-form" class="card auth-card" autocomplete="on">
+      <img src="/icon.png" alt="" class="auth-icon">
+      <h1>watchlistarr</h1>
+      <label>Username<input name="username" type="text" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <div class="banner hidden" data-banner></div>
+      <button type="submit" class="btn primary">Log in</button>
+    </form>
+  </div>
+
+  <div id="view-app" class="view hidden">
+    <header class="topbar">
+      <div class="brand"><img src="/icon.png" alt=""><span>watchlistarr</span><span id="app-version" class="muted mono"></span></div>
+      <nav class="tabs" id="tabs">
+        <button class="tab active" data-tab="status">Status</button>
+        <button class="tab" data-tab="settings">Settings</button>
+        <button class="tab" data-tab="logs">Live Logs</button>
+        <button class="tab" data-tab="config">Config File</button>
+      </nav>
+      <div class="user"><span id="app-user" class="muted"></span><button id="logout" class="btn small">Log out</button></div>
+    </header>
+
+    <main>
+      <section id="tab-status" class="tab-panel">
+        <div class="banner hidden" id="status-banner"></div>
+        <div class="toolbar">
+          <button id="sync-now" class="btn primary">Sync Now</button>
+          <button id="test-notifications" class="btn">Test Notifications</button>
+        </div>
+        <div class="grid" id="status-grid"></div>
+        <div class="card hidden" id="notify-results">
+          <h2>Notification test</h2>
+          <ul class="plain" id="notify-list"></ul>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="banner hidden" id="settings-banner"></div>
+        <div id="settings-form"></div>
+        <div class="savebar">
+          <span class="muted">Saving rewrites config.yaml (comments are not kept) and applies it immediately.</span>
+          <button id="settings-reload" class="btn">Discard changes</button>
+          <button id="settings-save" class="btn primary">Save &amp; Apply</button>
+        </div>
+        <form id="password-form" class="card">
+          <h2>Change password</h2>
+          <div class="row3">
+            <label>Current password<input name="currentPassword" type="password" autocomplete="current-password" required></label>
+            <label>New password<input name="newPassword" type="password" autocomplete="new-password" required minlength="6"></label>
+            <label>Confirm new password<input name="confirm" type="password" autocomplete="new-password" required minlength="6"></label>
+          </div>
+          <div class="banner hidden" data-banner></div>
+          <button type="submit" class="btn">Change password</button>
+        </form>
+      </section>
+
+      <section id="tab-logs" class="tab-panel hidden">
+        <div class="toolbar">
+          <label class="inline">Level
+            <select id="log-level">
+              <option>ALL</option><option>INFO</option><option>WARN</option><option>ERROR</option>
+            </select>
+          </label>
+          <button id="log-pause" class="btn">Pause</button>
+          <button id="log-clear" class="btn">Clear</button>
+          <label class="inline check"><input type="checkbox" id="log-autoscroll" checked> Auto-scroll</label>
+          <span id="log-state" class="muted"></span>
+        </div>
+        <div id="log-output" class="logbox mono"></div>
+      </section>
+
+      <section id="tab-config" class="tab-panel hidden">
+        <div class="toolbar">
+          <span id="config-path" class="muted mono"></span>
+          <span class="spacer"></span>
+          <button id="config-reload" class="btn">Reload from Disk</button>
+          <button id="config-save" class="btn primary">Save &amp; Apply Immediately</button>
+        </div>
+        <div class="banner hidden" id="config-banner"></div>
+        <textarea id="config-editor" class="editor mono" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

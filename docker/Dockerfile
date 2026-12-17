@@ -20,17 +20,19 @@ RUN sbt test stage && chmod a+rx /app/target/universal/stage/bin/*
 FROM public.ecr.aws/docker/library/eclipse-temurin:25-jre-alpine
 
 WORKDIR /app
-RUN apk add --no-cache bash
+RUN apk add --no-cache bash curl
 
 COPY --from=build /app/target/universal/stage /app
 
 COPY --chmod=755 docker/entrypoint.sh /app/entrypoint.sh
-RUN sed -i 's/\r$//' /app/entrypoint.sh
+COPY --chmod=755 docker/healthcheck.sh /app/healthcheck.sh
+RUN sed -i 's/\r$//' /app/entrypoint.sh /app/healthcheck.sh
 
-# The app touches $HEALTHCHECK_FILE on startup and after every successful sync cycle. The container is unhealthy when
-# the marker is older than HEALTHCHECK_MAX_AGE_MINUTES (keep this above plex.fullSyncInterval, default 19 minutes).
-ENV HEALTHCHECK_FILE=/tmp/watchlistarr-healthy     HEALTHCHECK_MAX_AGE_MINUTES=60
-EXPOSE 9090
-HEALTHCHECK --interval=5m --timeout=10s --start-period=10m --retries=3   CMD [ -n "$(find "$HEALTHCHECK_FILE" -mmin -"$HEALTHCHECK_MAX_AGE_MINUTES" 2>/dev/null)" ] || exit 1
+# HTTP serves /metrics, /healthz and (with WEBUI_ENABLED=true) the Web UI; HTTPS is opt-in (WEBUI_HTTPS_ENABLED=true).
+# /healthz is unauthenticated and returns 503 while every Plex token is rejected. The healthcheck probes HTTP first and
+# falls back to HTTPS (self-signed, -k) when HTTP is disabled. The app still touches $HEALTHCHECK_FILE after each sync.
+ENV HEALTHCHECK_FILE=/tmp/watchlistarr-healthy
+EXPOSE 9090 9443
+HEALTHCHECK --interval=1m --timeout=10s --start-period=2m --retries=3 CMD ["/app/healthcheck.sh"]
 
 ENTRYPOINT ["/bin/bash", "/app/entrypoint.sh"]

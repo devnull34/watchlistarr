@@ -61,6 +61,13 @@ MAPPINGS=(
   EMBY_BASE_URL=emby.baseUrl
   EMBY_API_KEY=emby.apikey
   EMBY_USERS=emby.users
+  WEBUI_ENABLED=webui.enabled
+  WEBUI_HTTP_ENABLED=webui.httpEnabled
+  WEBUI_HTTP_PORT=webui.httpPort
+  WEBUI_HTTPS_ENABLED=webui.httpsEnabled
+  WEBUI_HTTPS_PORT=webui.httpsPort
+  WEBUI_TLS_KEYSTORE_PATH=webui.tlsKeystorePath
+  WEBUI_TLS_KEYSTORE_PASSWORD=webui.tlsKeystorePassword
 )
 
 for mapping in "${MAPPINGS[@]}"; do

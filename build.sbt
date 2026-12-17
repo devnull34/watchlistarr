@@ -44,7 +44,7 @@ libraryDependencies ++= Seq(
   "org.typelevel"      %% "cats-effect"          % catsEffectVersion,
   "org.yaml"            % "snakeyaml"            % snakeYamlVersion,
   "com.github.blemale" %% "scaffeine"            % scaffeineVersion,
-  "io.circe"           %% "circe-parser"         % circeVersion     % Test,
+  "io.circe"           %% "circe-parser"         % circeVersion,
   "org.scalamock"      %% "scalamock"            % scalamockVersion % Test,
   "org.scalatest"      %% "scalatest"            % scalatestVersion % Test
 )

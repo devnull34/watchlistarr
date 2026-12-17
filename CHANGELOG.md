@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+### Web UI, HTTPS and authentication
+- **Web UI** (`webui.enabled` / `WEBUI_ENABLED`): offline vanilla HTML/CSS/JS with Status, Settings, Live Logs and Config
+  File tabs. Settings and raw YAML edits are validated, written atomically and hot-reloaded into the running app.
+- **First-run account**: single admin account in `config/auth.json` (PBKDF2WithHmacSHA256, 100k iterations, random salt);
+  HMAC-SHA256 signed `HttpOnly`/`SameSite=Lax` session cookie. All `/api` routes except auth status/setup/login/logout
+  require a session; `/metrics` and `/healthz` remain public.
+- **HTTP + HTTPS listeners** (`webui.httpPort` 9090, `webui.httpsPort` 9443). Without a keystore a self-signed PKCS12
+  keystore is generated with `keytool` at `config/watchlistarr.p12`.
+- **No crash on a fresh container**: with the Web UI enabled and no Sonarr/Radarr keys, the app starts paused and
+  begins syncing once a valid configuration is saved. Sonarr/Radarr probing runs in the background at startup.
+- REST API: `/api/status`, `/api/sync/trigger`, `/api/logs`, `/api/config/raw`, `/api/config/structured`,
+  `/api/notifications/test`, `/api/auth/*`. `log.level` changes apply at runtime.
+- Docker: `EXPOSE 9090 9443`, `HEALTHCHECK` now probes `/healthz` (HTTP, falling back to HTTPS `-k`).
+
 ### Features & reliability
 - **Removed delete sync.** Deleted `PlexTokenDeleteSync`, `DeleteConfiguration`, `delete.*` config/env keys, and unused `*arr` delete endpoints/IDs so `watchlistarr` is strictly additive.
 - **IMDb GUID matching & dedup.** Prefixed `imdbId` with `imdb://` in Radarr/Sonarr conversions, deduplicated watchlist items by external IDs, folded newly added items within a cycle, and treated 400 "already been added" as `Present`.

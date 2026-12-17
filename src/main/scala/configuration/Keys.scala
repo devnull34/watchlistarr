@@ -81,4 +81,15 @@ private[configuration] object Keys {
   val notificationsOnSeriesAdded  = "notifications.onSeriesAdded"
   val notificationsOnError        = "notifications.onError"
   val notificationsOnTokenExpired = "notifications.onTokenExpired"
+
+  val webuiEnabled             = "webui.enabled"
+  val webuiHttpEnabled         = "webui.httpEnabled"
+  val webuiHttpPort            = "webui.httpPort"
+  val webuiHttpsEnabled        = "webui.httpsEnabled"
+  val webuiHttpsPort           = "webui.httpsPort"
+  val webuiTlsKeystorePath     = "webui.tlsKeystorePath"
+  val webuiTlsKeystorePassword = "webui.tlsKeystorePassword"
+
+  val logLevel  = "log.level"
+  val logFormat = "log.format"
 }

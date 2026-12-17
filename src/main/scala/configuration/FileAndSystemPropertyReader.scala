@@ -24,9 +24,8 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     if (configFile.exists()) Some(configFile.lastModified()) else None
 
   // Reads and parses configFile fresh, returning a ConfigurationReader or error
-  def readFresh(): Either[Throwable, ConfigurationReader] = {
+  def readFresh(file: File = configFile): Either[Throwable, ConfigurationReader] = {
     val yaml = new Yaml()
-    val file = configFile
 
     if (!file.exists()) {
       Right(SystemPropertyReader)
@@ -122,7 +121,7 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     }
 
   /** Parses `yaml` and checks its structure, returning the flattened key/values on success. */
-  private[configuration] def validateYaml(yaml: String): Either[String, Map[String, String]] =
+  def validateYaml(yaml: String): Either[String, Map[String, String]] =
     Try(new Yaml().load[Object](yaml)).toEither.left.map(e => s"Invalid YAML: ${e.getMessage}").flatMap {
       case null => Right(Map.empty[String, String])
       case root: util.Map[_, _] =>

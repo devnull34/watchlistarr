@@ -4,6 +4,7 @@ import configuration.{Configuration, PlexConfiguration, RadarrConfiguration}
 import http.{HttpClient, HttpError}
 import io.circe.parser.parse
 import model.{Item, Outcome}
+import monitoring.{Metrics, MetricsServer}
 import org.http4s.{Method, Request, Status, Uri}
 import org.scalamock.scalatest.MockFactory
 import org.scalatest.flatspec.AnyFlatSpec

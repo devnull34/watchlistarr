@@ -4,6 +4,7 @@
 !project/
 !src/
 !docker/entrypoint.sh
+!docker/healthcheck.sh
 
 # Never ship build output, VCS or IDE metadata (also nested, e.g. project/target)
 **/target/

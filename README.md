@@ -71,8 +71,26 @@ services:
 | `RUN_ONCE` | No | `false` | Run one full sync cycle and exit (or pass `--once`) |
 | `LOG_FORMAT` | No | `text` | Console log format (`text` or `json`) |
 | `LOG_LEVEL` | No | `INFO` | Logging verbosity (`INFO`, `DEBUG`, `WARN`, `ERROR`) |
+| `WEBUI_ENABLED` | No | `false` | Serve the Web UI (setup, settings, live logs, config editor) |
+| `WEBUI_HTTP_ENABLED` | No | `true` | HTTP listener (`/metrics`, `/healthz`, Web UI) |
+| `WEBUI_HTTP_PORT` | No | `9090` | HTTP port (falls back to `METRICS_PORT`) |
+| `WEBUI_HTTPS_ENABLED` | No | `false` | HTTPS listener |
+| `WEBUI_HTTPS_PORT` | No | `9443` | HTTPS port |
+| `WEBUI_TLS_KEYSTORE_PATH` | No | `config/watchlistarr.p12` | PKCS12 keystore; a self-signed one is generated when missing |
+| `WEBUI_TLS_KEYSTORE_PASSWORD` | No | `watchlistarr` | Keystore password |
 
-*\*At least one of `SONARR_API_KEY` or `RADARR_API_KEY` is required.*
+*\*At least one of `SONARR_API_KEY` or `RADARR_API_KEY` is required, unless the Web UI is enabled: then the container
+starts with only `/app/config` mounted, you create the admin account in the browser, configure everything there and
+syncing starts as soon as a valid configuration is saved.*
+
+### Web UI
+
+Set `WEBUI_ENABLED=true` (or `webui.enabled: true`) and open `http://<host>:9090`. The first visit creates the admin
+account (stored as a PBKDF2 hash in `config/auth.json`, never in `config.yaml`). Tabs: **Status** (sync state, Plex
+token, Sync Now, Test Notifications), **Settings** (Plex, Sonarr/Radarr instances with routing, Jellyfin/Emby,
+notifications, Web UI/HTTPS, log level, password), **Live Logs** and **Config File** (raw `config.yaml` editor). Saving
+validates, writes `config.yaml` atomically and applies it immediately, no restart needed (listener ports/HTTPS excepted).
+`/metrics` and `/healthz` stay unauthenticated for Prometheus and the Docker `HEALTHCHECK`.
 
 For all YAML and environment options (`sonarr.tags`, `sonarr.seasonMonitoring`, `plex.friends.include`/`exclude`, `radarr.availability`, etc.), see [CONFIGURATION.md](CONFIGURATION.md) and [config-template.yaml](src/main/resources/config-template.yaml).
 
