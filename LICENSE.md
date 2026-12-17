@@ -1,3 +1,34 @@
+## Watchlistarr — Copyright and License Notice
+
+    Watchlistarr — sync Plex watchlists to Sonarr and Radarr
+    Copyright (C) 2023-2025  nylonee and the original watchlistarr contributors
+                             (https://github.com/nylonee/watchlistarr)
+    Copyright (C) 2026       devnull34 and contributors — v2.0 fork
+                             (https://github.com/devnull34/watchlistarr)
+
+    This program is free software: you can redistribute it and/or modify
+    it under the terms of the GNU General Public License as published by
+    the Free Software Foundation, either version 3 of the License, or
+    (at your option) any later version.
+
+    This program is distributed in the hope that it will be useful,
+    but WITHOUT ANY WARRANTY; without even the implied warranty of
+    MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+    GNU General Public License for more details.
+
+    You should have received a copy of the GNU General Public License
+    along with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+**Modification notice (GPLv3 §5a):** This is a modified version of the
+original nylonee/watchlistarr. It was substantially reworked as v2.0 by
+devnull34 in 2026; see [CHANGELOG.md](CHANGELOG.md) and the git history for
+details of the changes. The original copyright notices and license terms
+are retained, and the whole work is still licensed under GPLv3.
+
+The full, unmodified text of the GNU General Public License v3 follows.
+
+---
+
 ### GNU GENERAL PUBLIC LICENSE
 
 Version 3, 29 June 2007
