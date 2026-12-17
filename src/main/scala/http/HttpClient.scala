@@ -38,7 +38,10 @@ object HttpClient {
   private val PlexTokenHeader = CIString("X-Plex-Token")
 
   /** One long-lived client (connection pool, SSLContext, selector) for the whole application lifetime. */
-  def resource: Resource[IO, HttpClient] = EmberClientBuilder.default[IO].build.map(fromClient)
+  def resource: Resource[IO, HttpClient] = rawResource.map(fromClient)
+
+  /** The underlying http4s client, for callers that need raw responses (notifications, Jellyfin/Emby). */
+  def rawResource: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build
 
   /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. Redirects are followed, but the API key
     * and Plex token headers are dropped when a redirect leaves the original host.

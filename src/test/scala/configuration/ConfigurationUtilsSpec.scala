@@ -17,6 +17,17 @@ import scala.concurrent.duration._
 import scala.io.Source
 
 class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory with OptionValues {
+
+  /** Keys with an explicit expectation in [[createMockConfigReader]]. */
+  private val ExplicitKeys = Set(
+    Keys.intervalSeconds, Keys.sonarrBaseUrl, Keys.sonarrApiKey, Keys.sonarrQualityProfile, Keys.sonarrRootFolder,
+    Keys.sonarrBypassIgnored, Keys.radarrBaseUrl, Keys.radarrApiKey, Keys.radarrQualityProfile, Keys.radarrRootFolder,
+    Keys.radarrBypassIgnored, Keys.plexWatchlist1, Keys.plexWatchlist2, Keys.sonarrSeasonMonitoring, Keys.plexToken,
+    Keys.skipFriendSync, Keys.sonarrTags, Keys.radarrTags, Keys.radarrAvailability, Keys.sonarrAnimeRootFolder,
+    Keys.sonarrAnimeQualityProfile, Keys.friendsInclude, Keys.friendsExclude, Keys.perUserTags, Keys.fullSyncInterval,
+    Keys.radarrSkipUnreleased, Keys.metricsEnabled, Keys.metricsPort, Keys.runOnce
+  )
+
   "ConfigurationUtils.create" should "start with all required values provided" in {
 
     val mockConfigReader = createMockConfigReader()
@@ -347,6 +358,11 @@ class ConfigurationUtilsSpec extends AnyFlatSpec with Matchers with MockFactory 
     (mockConfigReader.getConfigOption _).expects(Keys.metricsEnabled).returning(unset).anyNumberOfTimes()
     (mockConfigReader.getConfigOption _).expects(Keys.metricsPort).returning(unset).anyNumberOfTimes()
     (mockConfigReader.getConfigOption _).expects(Keys.runOnce).returning(unset).anyNumberOfTimes()
+    // Optional settings (instance lists, routing, notifications, Jellyfin/Emby) are not configured
+    (mockConfigReader.getConfigOption _)
+      .expects(where((key: String) => !ExplicitKeys.contains(key)))
+      .returning(unset)
+      .anyNumberOfTimes()
     mockConfigReader
   }
 

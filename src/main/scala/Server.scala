@@ -3,7 +3,10 @@ import cats.effect.std.Random
 import cats.syntax.all._
 import configuration.{Configuration, ConfigurationUtils, FileAndSystemPropertyReader}
 import http.HttpClient
+import media.JellyfinEmbyClient
 import model.Item
+import notifications.NotificationService
+import org.http4s.client.Client
 import org.slf4j.LoggerFactory
 
 import java.nio.channels.ClosedChannelException
@@ -28,7 +31,9 @@ object Server extends IOApp {
   def run(args: List[String]): IO[ExitCode] = {
     val oneShot = args.contains("--once")
 
-    HttpClient.resource.use { httpClient =>
+    HttpClient.rawResource.use { rawClient =>
+      val httpClient = HttpClient.fromClient(rawClient)
+      val services   = SyncServices(httpClient, rawClient)
       for {
         v <- version
         _ <- IO {
@@ -42,17 +47,31 @@ object Server extends IOApp {
         _ <- Health.touch
         metrics <- Metrics.create
         _ <- if (oneShot || config.runOnce) {
-          runOnce(config, httpClient, metrics, v)
+          runOnce(config, services, metrics)
         } else {
-          runServer(config, httpClient, metrics, v)
+          runServer(config, services, metrics, v)
         }
       } yield ExitCode.Success
     }
   }
 
-  private def runOnce(config: Configuration, httpClient: HttpClient, metrics: Metrics, version: String): IO[Unit] =
+  /** Clients shared by every sync cycle. Notifiers are rebuilt per cycle so hot-reloaded settings take effect. */
+  private final case class SyncServices(httpClient: HttpClient, rawClient: Client[IO]) {
+    private val mediaServers = new JellyfinEmbyClient(rawClient)
+
+    def runFull(config: Configuration, metrics: Option[Metrics]): IO[Boolean] =
+      PlexTokenSync.runFull(config, httpClient, metrics, notifier(config), mediaServers.fetchFavorites)
+
+    def runRss(config: Configuration, previous: Ref[IO, Set[Item]]): IO[Boolean] =
+      PlexTokenSync.runRss(config, httpClient, previous, None, notifier(config))
+
+    private def notifier(config: Configuration): NotificationService =
+      new NotificationService(config.notifications, rawClient)
+  }
+
+  private def runOnce(config: Configuration, services: SyncServices, metrics: Metrics): IO[Unit] =
     for {
-      success <- PlexTokenSync.runFull(config, httpClient, Some(metrics))
+      success <- services.runFull(config, Some(metrics))
       _ <- Health.touch.whenA(success)
       _ <- IO {
         if (success) logger.info("One-shot full sync completed successfully")
@@ -60,9 +79,11 @@ object Server extends IOApp {
       }
     } yield ()
 
-  private def runServer(config: Configuration, httpClient: HttpClient, metrics: Metrics, version: String): IO[Unit] = {
-    val sonarrEnabled = config.sonarrConfiguration.isDefined
-    val radarrEnabled = config.radarrConfiguration.isDefined
+  private def runServer(config: Configuration, services: SyncServices, metrics: Metrics, version: String): IO[Unit] = {
+    val httpClient = services.httpClient
+
+    val sonarrEnabled = config.sonarrInstances.nonEmpty
+    val radarrEnabled = config.radarrInstances.nonEmpty
 
     val serverResource = MetricsServer.resource(config.metricsPort, metrics, version, sonarrEnabled, radarrEnabled)
 
@@ -77,7 +98,7 @@ object Server extends IOApp {
           if (config.plexConfiguration.plexWatchlistUrls.isEmpty)
             IO(logger.info("No Plex RSS feeds available, RSS sync disabled")).as(List.empty[IO[Unit]])
           else IO.pure(List(repeat("Plex RSS sync")(
-            configRef.get.flatMap(c => PlexTokenSync.runRss(c, httpClient, lastRss)),
+            configRef.get.flatMap(c => services.runRss(c, lastRss)),
             configRef.get.map(_.refreshInterval),
             random
           )))
@@ -89,7 +110,7 @@ object Server extends IOApp {
             random
           ),
           repeat("Plex full sync")(
-            configRef.get.flatMap(c => PlexTokenSync.runFull(c, httpClient, Some(metrics))),
+            configRef.get.flatMap(c => services.runFull(c, Some(metrics))),
             configRef.get.map(_.fullSyncInterval),
             random
           ),

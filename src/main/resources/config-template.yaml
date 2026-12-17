@@ -65,6 +65,65 @@
 #    - watchlistarr
 
 #################################################################
+## Multiple Sonarr / Radarr instances (optional)
+## Used in addition to the single sonarr:/radarr: blocks above. Every key of those blocks is supported per entry.
+## Routing: an item goes to every instance whose filters (genres / sources / users) all match it; otherwise to the
+## instances with default: true (DEFAULT: true). sources are plex, jellyfin or emby.
+#################################################################
+
+#radarrInstances:
+#  - name: main
+#    baseUrl: "http://radarr:7878"
+#    apikey: "YOUR-API-KEY"
+#  - name: kids
+#    baseUrl: "http://radarr-kids:7878"
+#    apikey: "YOUR-OTHER-API-KEY"
+#    routing:
+#      genres: [Kids, Family]
+#      default: false
+
+#sonarrInstances:
+#  - name: anime
+#    baseUrl: "http://sonarr-anime:8989"
+#    apikey: "YOUR-API-KEY"
+#    routing:
+#      genres: [Anime]
+#      default: false
+
+#################################################################
+## Jellyfin / Emby favorites (optional)
+## Favorited movies and series of the listed users (DEFAULT: all users) are synced like watchlist items.
+## Use jellyfinInstances: / embyInstances: lists (with a name per entry) for several servers.
+#################################################################
+
+#jellyfin:
+#  baseUrl: "http://jellyfin:8096"
+#  apikey: "YOUR-JELLYFIN-API-KEY"
+#  users: [alice, bob]
+
+#emby:
+#  baseUrl: "http://emby:8096"
+#  apikey: "YOUR-EMBY-API-KEY"
+
+#################################################################
+## Notifications (optional)
+#################################################################
+
+#notifications:
+#  enabled: true
+#  discordWebhookUrl: "https://discord.com/api/webhooks/..."
+#  slackWebhookUrl: "https://hooks.slack.com/services/..."
+#  webhookUrl: "https://example.com/watchlistarr"
+#  ntfyUrl: "https://ntfy.sh"
+#  ntfyTopic: "watchlistarr"
+#  gotifyUrl: "https://gotify.example.com"
+#  gotifyToken: "YOUR-GOTIFY-APP-TOKEN"
+#  onMovieAdded: true
+#  onSeriesAdded: true
+#  onError: true
+#  onTokenExpired: true
+
+#################################################################
 ## Plex Configuration
 #################################################################
 

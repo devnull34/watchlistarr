@@ -1,20 +1,93 @@
 package configuration
 
+import model.Item
 import org.http4s.Uri
 
 import scala.concurrent.duration.FiniteDuration
 
-/** At least one of `sonarrConfiguration` / `radarrConfiguration` is always defined. */
+/** At least one Sonarr or Radarr instance is always configured.
+  *
+  * @param sonarrInstances
+  *   every configured Sonarr instance (legacy `sonarr:` block first, then `sonarrInstances:`)
+  * @param radarrInstances
+  *   every configured Radarr instance (legacy `radarr:` block first, then `radarrInstances:`)
+  * @param mediaServers
+  *   Jellyfin/Emby servers whose user favorites are synced
+  */
 case class Configuration(
     refreshInterval: FiniteDuration,
     fullSyncInterval: FiniteDuration,
-    sonarrConfiguration: Option[SonarrConfiguration],
-    radarrConfiguration: Option[RadarrConfiguration],
+    sonarrInstances: List[SonarrConfiguration],
+    radarrInstances: List[RadarrConfiguration],
     plexConfiguration: PlexConfiguration,
     metricsEnabled: Boolean = true,
     metricsPort: Int = 9090,
-    runOnce: Boolean = false
-)
+    runOnce: Boolean = false,
+    notifications: NotificationConfiguration = NotificationConfiguration(),
+    mediaServers: List[MediaServerConfig] = Nil
+) {
+
+  /** The first (primary) Sonarr instance, for single-instance call sites. */
+  def sonarrConfiguration: Option[SonarrConfiguration] = sonarrInstances.headOption
+
+  /** The first (primary) Radarr instance, for single-instance call sites. */
+  def radarrConfiguration: Option[RadarrConfiguration] = radarrInstances.headOption
+
+  def sonarr: Option[SonarrConfiguration] = sonarrConfiguration
+
+  def radarr: Option[RadarrConfiguration] = radarrConfiguration
+}
+
+/** Decides which items a Sonarr/Radarr instance receives.
+  *
+  * Within one dimension any value may match (OR, case-insensitive); all non-empty dimensions must match (AND).
+  *
+  * @param genres
+  *   item genres (e.g. `anime`, `kids`)
+  * @param sources
+  *   where the item came from: `plex`, `jellyfin` or `emby`
+  * @param users
+  *   users who requested the item (Plex friends, Jellyfin/Emby users)
+  * @param isDefault
+  *   whether the instance receives items that no filtered instance claimed
+  */
+case class InstanceRouting(
+    genres: List[String] = Nil,
+    sources: List[String] = Nil,
+    users: List[String] = Nil,
+    isDefault: Boolean = true
+) {
+  def hasFilters: Boolean = genres.nonEmpty || sources.nonEmpty || users.nonEmpty
+
+  /** True if the item satisfies every configured filter. Always false without filters. */
+  def matches(item: Item): Boolean = {
+    def anyOf(filter: List[String], values: Iterable[String]): Boolean =
+      filter.isEmpty || filter.exists(f => values.exists(_.equalsIgnoreCase(f)))
+
+    hasFilters && anyOf(genres, item.genres) && anyOf(sources, List(item.source)) && anyOf(users, item.users)
+  }
+}
+
+object InstanceRouting {
+
+  /** Selects the instances an item is sent to:
+    *   1. instances whose explicit filters match the item;
+    *   1. otherwise default instances without filters;
+    *   1. otherwise any default instance (filtered instances keep `isDefault = true` unless disabled);
+    *   1. otherwise, when no instance uses filters at all, every instance.
+    */
+  def select[A](instances: List[A], item: Item)(routing: A => InstanceRouting): List[A] = {
+    lazy val matching   = instances.filter(i => routing(i).matches(item))
+    lazy val unfiltered = instances.filter(i => routing(i).isDefault && !routing(i).hasFilters)
+    lazy val defaults   = instances.filter(i => routing(i).isDefault)
+
+    if (matching.nonEmpty) matching
+    else if (unfiltered.nonEmpty) unfiltered
+    else if (defaults.nonEmpty) defaults
+    else if (instances.forall(i => !routing(i).hasFilters)) instances
+    else Nil
+  }
+}
 
 case class SonarrConfiguration(
     sonarrBaseUrl: Uri,
@@ -26,7 +99,9 @@ case class SonarrConfiguration(
     sonarrLanguageProfileId: Option[Int],
     sonarrTagIds: Set[Int],
     sonarrAnimeRootFolder: Option[String] = None,
-    sonarrAnimeQualityProfileId: Option[Int] = None
+    sonarrAnimeQualityProfileId: Option[Int] = None,
+    name: String = "default",
+    routing: InstanceRouting = InstanceRouting()
 )
 
 case class RadarrConfiguration(
@@ -37,8 +112,44 @@ case class RadarrConfiguration(
     radarrRootFolder: String,
     radarrBypassIgnored: Boolean,
     radarrTagIds: Set[Int],
-    radarrSkipUnreleased: Boolean = false
+    radarrSkipUnreleased: Boolean = false,
+    name: String = "default",
+    routing: InstanceRouting = InstanceRouting()
 )
+
+/** Outbound notifications. Every configured channel receives every enabled event. */
+case class NotificationConfiguration(
+    enabled: Boolean = false,
+    discordWebhookUrl: Option[String] = None,
+    slackWebhookUrl: Option[String] = None,
+    webhookUrl: Option[String] = None,
+    ntfyUrl: Option[String] = None,
+    ntfyTopic: Option[String] = None,
+    gotifyUrl: Option[String] = None,
+    gotifyToken: Option[String] = None,
+    onMovieAdded: Boolean = true,
+    onSeriesAdded: Boolean = true,
+    onError: Boolean = true,
+    onTokenExpired: Boolean = true
+)
+
+/** A Jellyfin or Emby server.
+  *
+  * @param serverType
+  *   `jellyfin` or `emby`, also used as the item source for routing
+  * @param users
+  *   user names whose favorites are synced (case-insensitive), empty = all users
+  */
+case class MediaServerConfig(
+    name: String,
+    serverType: String,
+    baseUrl: Uri,
+    apiKey: String,
+    users: List[String] = Nil,
+    enabled: Boolean = true
+) {
+  def includesUser(userName: String): Boolean = users.isEmpty || users.exists(_.equalsIgnoreCase(userName))
+}
 
 /** @param friendsInclude
   *   if non-empty, only these Plex friends (usernames, case-insensitive) are synced

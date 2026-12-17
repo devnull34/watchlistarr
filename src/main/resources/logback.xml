@@ -6,10 +6,14 @@
         <encoder class="logging.ConfigurableConsoleEncoder"/>
     </appender>
 
+    <!-- Ring buffer of the latest log entries, read by the Web UI -->
+    <appender name="MEMORY" class="logging.InMemoryLogAppender"/>
+
     <!-- http4s/fs2 internals are very chatty at DEBUG; keep them at INFO unless explicitly changed -->
     <logger name="org.http4s" level="INFO"/>
 
     <root level="${LEVEL}">
         <appender-ref ref="STDOUT"/>
+        <appender-ref ref="MEMORY"/>
     </root>
 </configuration>

@@ -73,7 +73,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory with 
       .returning(IO.pure(parse("{}")))
       .once()
 
-    PlexTokenSync.runFull(createConfiguration().copy(sonarrConfiguration = None), client).unsafeRunSync() shouldBe true
+    PlexTokenSync.runFull(createConfiguration().copy(sonarrInstances = Nil), client).unsafeRunSync() shouldBe true
   }
 
   it should "treat a Radarr 'already been added' response as present" in {
@@ -130,7 +130,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory with 
   private def createConfiguration(): Configuration = Configuration(
     refreshInterval = 10.seconds,
     fullSyncInterval = 19.minutes,
-    Some(
+    List(
       SonarrConfiguration(
         sonarrBaseUrl = Uri.unsafeFromString("https://localhost:8989"),
         sonarrApiKey = "sonarr-api-key",
@@ -142,7 +142,7 @@ class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory with 
         sonarrTagIds = Set(1)
       )
     ),
-    Some(
+    List(
       RadarrConfiguration(
         radarrBaseUrl = Uri.unsafeFromString("https://localhost:7878"),
         radarrApiKey = "radarr-api-key",

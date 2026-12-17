@@ -101,8 +101,8 @@ class NewFeaturesSpec extends AnyFlatSpec with Matchers with MockFactory with Ra
     val config = Configuration(
       120.seconds,
       19.minutes,
-      None,
-      None,
+      Nil,
+      Nil,
       PlexConfiguration(Set.empty, Set("bad-token"), skipFriendSync = true)
     )
 

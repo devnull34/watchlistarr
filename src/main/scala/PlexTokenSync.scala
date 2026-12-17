@@ -1,9 +1,10 @@
 import cats.data.EitherT
 import cats.effect.{IO, Ref}
 import cats.syntax.all._
-import configuration.Configuration
+import configuration.{Configuration, InstanceRouting, MediaServerConfig}
 import http.HttpClient
 import model.{Item, Outcome}
+import notifications.Notifier
 import org.slf4j.LoggerFactory
 import plex.PlexUtils
 import radarr.RadarrUtils
@@ -13,8 +14,37 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
-  /** Full sync: own watchlists (per token), friends' watchlists and RSS feeds. Returns true if the cycle completed. */
-  def runFull(config: Configuration, client: HttpClient, metrics: Option[Metrics] = None): IO[Boolean] = {
+  /** Loads the favorites of one Jellyfin/Emby server, e.g. `JellyfinEmbyClient.fetchFavorites`. */
+  type FavoritesFetcher = MediaServerConfig => IO[List[Item]]
+
+  val NoFavorites: FavoritesFetcher = _ => IO.pure(Nil)
+
+  /** One Sonarr or Radarr instance as seen by the sync: how to read its library (lazily, only when items are routed to
+    * it) and how to add an item to it.
+    */
+  private final case class ArrTarget(
+      app: String,
+      metricTarget: String,
+      name: String,
+      routing: InstanceRouting,
+      library: () => EitherT[IO, Throwable, Set[Item]],
+      missingId: Item => Boolean,
+      add: Item => IO[Outcome]
+  ) {
+    def label: String = if (name == "default") app else s"$app ($name)"
+  }
+
+  /** Full sync: own watchlists (per token), friends' watchlists, RSS feeds and Jellyfin/Emby favorites. Returns true if
+    * the cycle completed. When every Plex token is rejected, Jellyfin/Emby favorites are still synced but the cycle is
+    * reported as failed.
+    */
+  def runFull(
+      config: Configuration,
+      client: HttpClient,
+      metrics: Option[Metrics] = None,
+      notifier: Notifier = Notifier.noop,
+      favorites: FavoritesFetcher = NoFavorites
+  ): IO[Boolean] = {
     val plex = config.plexConfiguration
 
     def execute: IO[Boolean] = {
@@ -24,19 +54,20 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
           if (plex.skipFriendSync) IO.pure(Set.empty[Item]) else getOthersWatchlist(plex, client)
         )
         rss     <- EitherT.liftF[IO, Throwable, Set[Item]](fetchRssWatchlists(client)(plex))
-        summary <- sync(config, client, metrics)(self ++ friends ++ rss)
-      } yield s"self=${self.size}, friends=${friends.size}, rss=${rss.size}, $summary"
+        media   <- EitherT.liftF[IO, Throwable, Set[Item]](fetchMediaServerFavorites(config, favorites, notifier))
+        summary <- sync(config, client, metrics, notifier)(self ++ friends ++ rss ++ media)
+      } yield s"self=${self.size}, friends=${friends.size}, rss=${rss.size}, media=${media.size}, $summary"
 
-      SyncLogging.timed("Plex full sync")(cycle).flatTap(ok => metrics.traverse_(_.recordCycle("full", ok)))
+      timed("Plex full sync", notifier)(cycle).flatTap(ok => metrics.traverse_(_.recordCycle("full", ok)))
     }
 
     for {
-      valid <- if (metrics.isDefined) checkTokens(client)(plex) else IO.pure(true)
-      _     <- metrics.traverse_(_.setPlexTokenValid(valid))
+      valid <- validateTokens(config, client, metrics, notifier)
       ok <-
         if (!valid)
           IO(logger.error("Skipping Plex full sync because all configured Plex tokens failed authentication")) >>
             metrics.traverse_(_.incError("plex")) >>
+            syncMediaServersOnly(config, client, metrics, notifier, favorites) >>
             metrics.traverse_(_.recordCycle("full", success = false)).as(false)
         else execute
     } yield ok
@@ -49,11 +80,12 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
       config: Configuration,
       client: HttpClient,
       previous: Ref[IO, Set[Item]],
-      metrics: Option[Metrics] = None
+      metrics: Option[Metrics] = None,
+      notifier: Notifier = Notifier.noop
   ): IO[Boolean] =
     for {
-      valid <- if (metrics.isDefined) checkTokens(client)(config.plexConfiguration) else IO.pure(true)
-      _     <- metrics.traverse_(_.setPlexTokenValid(valid))
+      // Expired tokens are reported by the full sync only, so the frequent RSS polls never spam notifications
+      valid <- validateTokens(config, client, metrics, Notifier.noop)
       completed <-
         if (!valid)
           IO(logger.error("Skipping Plex RSS sync because all configured Plex tokens failed authentication")) >>
@@ -67,40 +99,127 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
               if (rss.isEmpty || rss == last)
                 IO(logger.debug(s"Plex RSS sync skipped: ${if (rss.isEmpty) "no items" else "no changes"}")).as(true)
               else
-                SyncLogging
-                  .timed("Plex RSS sync")(sync(config, client, metrics)(rss).map(s => s"rss=${rss.size}, $s"))
+                timed("Plex RSS sync", notifier)(sync(config, client, metrics, notifier)(rss).map(s => s"rss=${rss.size}, $s"))
                   .flatTap(res => previous.set(rss).whenA(res))
                   .flatTap(res => metrics.traverse_(_.recordCycle("rss", res)))
           } yield ok
     } yield completed
 
-  /** Deduplicates the watchlist, downloads only the libraries that are needed, and adds what is missing. */
-  private def sync(config: Configuration, client: HttpClient, metrics: Option[Metrics])(
+  /** Pre-checks the Plex tokens (only when metrics or notifications are wired) and records the result. An expired-token
+    * notification is sent when the tokens turn invalid (or every cycle when there are no metrics to remember the state).
+    */
+  private def validateTokens(
+      config: Configuration,
+      client: HttpClient,
+      metrics: Option[Metrics],
+      notifier: Notifier
+  ): IO[Boolean] =
+    if (metrics.isEmpty && !notifier.enabled) IO.pure(true)
+    else
+      for {
+        wasValid <- metrics.traverse(_.snapshot.map(_.plexTokenValid)).map(_.getOrElse(true))
+        valid    <- checkTokens(client)(config.plexConfiguration)
+        _        <- metrics.traverse_(_.setPlexTokenValid(valid))
+        _ <- notifier
+          .notifyTokenExpired("plex", "All configured Plex tokens were rejected. Refresh PLEX_TOKEN in your configuration.")
+          .whenA(!valid && wasValid)
+      } yield valid
+
+  /** Runs a cycle with timing logs, sending an error notification when it is aborted. */
+  private def timed(name: String, notifier: Notifier)(cycle: EitherT[IO, Throwable, String]): IO[Boolean] =
+    SyncLogging.timed(name, err => notifier.notifyError(name, err.getMessage))(cycle)
+
+  /** Favorites of every enabled Jellyfin/Emby server. A failing server is logged, reported and skipped. */
+  private def fetchMediaServerFavorites(
+      config: Configuration,
+      favorites: FavoritesFetcher,
+      notifier: Notifier
+  ): IO[Set[Item]] =
+    config.mediaServers.filter(_.enabled).flatTraverse { server =>
+      favorites(server)
+        .flatTap(items => IO(logger.info(s"Fetched ${items.size} favorite(s) from ${server.serverType} '${server.name}'")))
+        .handleErrorWith { err =>
+          IO(logger.warn(s"Unable to fetch favorites from ${server.serverType} '${server.name}': $err")) >>
+            notifier.notifyError(s"${server.serverType} '${server.name}'", s"Unable to fetch favorites: ${err.getMessage}").as(Nil)
+        }
+    }.map(_.toSet)
+
+  /** Keeps Jellyfin/Emby favorites flowing while the Plex tokens are broken. */
+  private def syncMediaServersOnly(
+      config: Configuration,
+      client: HttpClient,
+      metrics: Option[Metrics],
+      notifier: Notifier,
+      favorites: FavoritesFetcher
+  ): IO[Unit] =
+    IO.whenA(config.mediaServers.exists(_.enabled)) {
+      fetchMediaServerFavorites(config, favorites, notifier).flatMap { media =>
+        timed("Jellyfin/Emby sync", notifier)(sync(config, client, metrics, notifier)(media).map(s => s"media=${media.size}, $s")).void
+      }
+    }
+
+  /** Deduplicates the watchlist, routes every item to its Sonarr/Radarr instance(s), downloads only the libraries that
+    * are needed, and adds what is missing.
+    */
+  private def sync(config: Configuration, client: HttpClient, metrics: Option[Metrics], notifier: Notifier)(
       watchlist: Set[Item]
   ): EitherT[IO, Throwable, String] = {
-    val items = Item.deduplicate(watchlist)
-    val none  = EitherT.pure[IO, Throwable](Set.empty[Item])
+    val items       = Item.deduplicate(watchlist)
+    val perUserTags = config.plexConfiguration.perUserTags
+
+    val radarrTargets = config.radarrInstances.map { r =>
+      ArrTarget("Radarr", "radarr", r.name, r.routing, () => fetchMovies(client)(r.radarrApiKey, r.radarrBaseUrl, r.radarrBypassIgnored),
+        _.getTmdbId.isEmpty, addToRadarr(client)(r, perUserTags))
+    }
+    val sonarrTargets = config.sonarrInstances.map { s =>
+      ArrTarget("Sonarr", "sonarr", s.name, s.routing, () => fetchSeries(client)(s.sonarrApiKey, s.sonarrBaseUrl, s.sonarrBypassIgnored),
+        _.getTvdbId.isEmpty, addToSonarr(client)(s, perUserTags))
+    }
+    val others = items.filterNot(i => i.category == "movie" || i.category == "show")
 
     for {
-      movies <- config.radarrConfiguration match {
-        case Some(r) if items.exists(_.category == "movie") =>
-          fetchMovies(client)(r.radarrApiKey, r.radarrBaseUrl, r.radarrBypassIgnored)
-        case _ => none
-      }
-      series <- config.sonarrConfiguration match {
-        case Some(s) if items.exists(_.category == "show") =>
-          fetchSeries(client)(s.sonarrApiKey, s.sonarrBaseUrl, s.sonarrBypassIgnored)
-        case _ => none
-      }
-      outcomes <- EitherT.liftF[IO, Throwable, List[Outcome]](addMissing(client, config, metrics)(movies ++ series, items))
-    } yield s"watchlist=${items.size}, radarr=${movies.size}, sonarr=${series.size}, " +
-      Outcome.summary("added", outcomes)
+      movies  <- syncCategory(metrics, notifier)("movie", "Radarr", radarrTargets, items.filter(_.category == "movie"))
+      series  <- syncCategory(metrics, notifier)("show", "Sonarr", sonarrTargets, items.filter(_.category == "show"))
+      unknown <- EitherT.liftF[IO, Throwable, List[Outcome]](others.traverse(unrecognized(metrics)))
+    } yield s"watchlist=${items.size}, radarr=${movies._1}, sonarr=${series._1}, " +
+      Outcome.summary("added", movies._2 ++ series._2 ++ unknown)
+  }
+
+  /** Syncs the items of one category to the instances they are routed to. Returns the total library size and the
+    * outcomes. A library that can't be downloaded aborts the cycle, as before multi-instance support.
+    */
+  private def syncCategory(metrics: Option[Metrics], notifier: Notifier)(
+      category: String,
+      app: String,
+      targets: List[ArrTarget],
+      items: List[Item]
+  ): EitherT[IO, Throwable, (Int, List[Outcome])] = {
+    val lift = EitherT.liftF[IO, Throwable, List[Outcome]] _
+
+    if (items.isEmpty) EitherT.pure((0, Nil))
+    else if (targets.isEmpty) lift(items.traverse(skip(metrics)(_, s"$app is not configured", "unconfigured"))).map(0 -> _)
+    else {
+      val routes     = items.map(item => item -> InstanceRouting.select(targets, item)(_.routing))
+      val unrouted   = routes.collect { case (item, Nil) => item }
+      val perTarget  = targets.map(t => t -> routes.collect { case (item, ts) if ts.exists(_ eq t) => item }).filter(_._2.nonEmpty)
+      val skipReason = s"no $app instance matches its routing rules"
+
+      for {
+        skipped <- lift(unrouted.traverse(skip(metrics)(_, skipReason, "unrouted")))
+        results <- perTarget.traverse { case (target, routed) =>
+          target.library().flatMap { library =>
+            lift(addMissing(metrics, notifier)(target, library, routed)).map(library.size -> _)
+          }
+        }
+      } yield (results.map(_._1).sum, skipped ++ results.flatMap(_._2))
+    }
   }
 
   /** Sequential on purpose (be gentle with Sonarr/Radarr). Items added during this cycle are folded into the known
-    * library, so a title reached through several watchlists is never POSTed twice.
+    * library, so a title reached through several watchlists is never POSTed twice to the same instance.
     */
-  private def addMissing(client: HttpClient, config: Configuration, metrics: Option[Metrics])(
+  private def addMissing(metrics: Option[Metrics], notifier: Notifier)(
+      target: ArrTarget,
       existing: Set[Item],
       watchlist: List[Item]
   ): IO[List[Outcome]] =
@@ -108,14 +227,14 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
       .foldLeftM((existing, List.empty[Outcome])) { case ((known, outcomes), item) =>
         val outcome =
           if (known.exists(_.matches(item))) {
-            logger.debug(s"${item.category} \"${item.title}\" already exists in Sonarr/Radarr")
+            logger.debug(s"${item.category} \"${item.title}\" already exists in ${target.label}")
             IO.pure(Outcome.Present)
           } else if (known.exists(_.matchesDuplicate(item))) {
             logger.info(
-              s"${item.category} \"${item.title}\" (${item.year.getOrElse("unknown")}) matched existing library item by title+year, skipping duplicate add"
+              s"${item.category} \"${item.title}\" (${item.year.getOrElse("unknown")}) matched existing ${target.label} item by title+year, skipping duplicate add"
             )
             metrics.traverse_(_.incSkipped("duplicate")).as(Outcome.Present)
-          } else add(client, config, metrics)(item)
+          } else add(metrics, notifier)(target, item)
 
         outcome.map { o =>
           val nowKnown = if (o == Outcome.Done || o == Outcome.Present) known + item else known
@@ -124,36 +243,25 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
       }
       .map(_._2.reverse)
 
-  private def add(client: HttpClient, config: Configuration, metrics: Option[Metrics])(item: Item): IO[Outcome] = {
-    val perUserTags = config.plexConfiguration.perUserTags
-    val target      = if (item.category == "show") "sonarr" else "radarr"
-
-    def skip(reason: String, metricReason: String): IO[Outcome] =
-      IO(logger.debug(s"Skipping ${item.category} \"${item.title}\": $reason")) >>
-        metrics.traverse_(_.incSkipped(metricReason)).as(Outcome.Skipped)
-
-    val result = item.category match {
-      case "show" =>
-        config.sonarrConfiguration match {
-          case None                              => skip("Sonarr is not configured", "unconfigured")
-          case Some(_) if item.getTvdbId.isEmpty => skip("no tvdb ID available", "missing_id")
-          case Some(sonarr)                      => addToSonarr(client)(sonarr, perUserTags)(item)
-        }
-      case "movie" =>
-        config.radarrConfiguration match {
-          case None                              => skip("Radarr is not configured", "unconfigured")
-          case Some(_) if item.getTmdbId.isEmpty => skip("no tmdb ID available", "missing_id")
-          case Some(radarr)                      => addToRadarr(client)(radarr, perUserTags)(item)
-        }
-      case other =>
-        IO(logger.warn(s"Found $other \"${item.title}\", but I don't recognize the category")).as(Outcome.Failed)
-    }
+  private def add(metrics: Option[Metrics], notifier: Notifier)(target: ArrTarget, item: Item): IO[Outcome] = {
+    val idName = if (target.metricTarget == "sonarr") "tvdb" else "tmdb"
+    val result =
+      if (target.missingId(item)) skip(metrics)(item, s"no $idName ID available", "missing_id")
+      else target.add(item)
 
     result.flatTap {
-      case Outcome.Done    => metrics.traverse_(_.incSynced(target))
-      case Outcome.Failed  => metrics.traverse_(_.incError(target))
+      case Outcome.Done    => metrics.traverse_(_.incSynced(target.metricTarget)) >> notifier.notifyItemAdded(item, target.name)
+      case Outcome.Failed  => metrics.traverse_(_.incError(target.metricTarget))
       case Outcome.Skipped => IO.unit
       case Outcome.Present => IO.unit
     }
   }
+
+  private def skip(metrics: Option[Metrics])(item: Item, reason: String, metricReason: String): IO[Outcome] =
+    IO(logger.debug(s"Skipping ${item.category} \"${item.title}\": $reason")) >>
+      metrics.traverse_(_.incSkipped(metricReason)).as(Outcome.Skipped)
+
+  private def unrecognized(metrics: Option[Metrics])(item: Item): IO[Outcome] =
+    IO(logger.warn(s"Found ${item.category} \"${item.title}\", but I don't recognize the category")) >>
+      metrics.traverse_(_.incError("radarr")).as(Outcome.Failed)
 }

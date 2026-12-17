@@ -2,34 +2,12 @@ package configuration
 
 import http.HttpClient
 
+/** Renders the configuration for logging with every secret (API keys, tokens, webhook URLs) redacted. */
 object ConfigurationRedactor {
+
+  private val Redacted = "REDACTED"
+
   def redactToString(config: Configuration): String = {
-    val sonarr = config.sonarrConfiguration.fold("  SonarrConfiguration: not configured (shows will be skipped)\n") { s =>
-      s"""  SonarrConfiguration:
-         |    sonarrBaseUrl: ${s.sonarrBaseUrl}
-         |    sonarrApiKey: REDACTED
-         |    sonarrQualityProfileId: ${s.sonarrQualityProfileId}
-         |    sonarrRootFolder: ${s.sonarrRootFolder}
-         |    sonarrBypassIgnored: ${s.sonarrBypassIgnored}
-         |    sonarrSeasonMonitoring: ${s.sonarrSeasonMonitoring}
-         |    sonarrLanguageProfileId: ${s.sonarrLanguageProfileId.fold("not used (Sonarr v4+)")(_.toString)}
-         |    sonarrTagIds: ${s.sonarrTagIds.mkString(",")}
-         |    sonarrAnimeRootFolder: ${s.sonarrAnimeRootFolder.getOrElse("same as sonarrRootFolder")}
-         |    sonarrAnimeQualityProfileId: ${s.sonarrAnimeQualityProfileId.fold("same as sonarrQualityProfileId")(_.toString)}
-         |""".stripMargin
-    }
-    val radarr = config.radarrConfiguration.fold("  RadarrConfiguration: not configured (movies will be skipped)\n") { r =>
-      s"""  RadarrConfiguration:
-         |    radarrBaseUrl: ${r.radarrBaseUrl}
-         |    radarrApiKey: REDACTED
-         |    radarrQualityProfileId: ${r.radarrQualityProfileId}
-         |    radarrRootFolder: ${r.radarrRootFolder}
-         |    radarrBypassIgnored: ${r.radarrBypassIgnored}
-         |    radarrAvailability: ${r.radarrAvailability.getOrElse("not set")}
-         |    radarrSkipUnreleased: ${r.radarrSkipUnreleased}
-         |    radarrTagIds: ${r.radarrTagIds.mkString(",")}
-         |""".stripMargin
-    }
     val plex = config.plexConfiguration
 
     s"""
@@ -37,15 +15,88 @@ object ConfigurationRedactor {
        |  refreshInterval: ${config.refreshInterval.toSeconds} seconds
        |  fullSyncInterval: ${config.fullSyncInterval.toMinutes} minutes
        |
-       |$sonarr
-       |$radarr
+       |${sonarrSection(config.sonarrInstances)}
+       |${radarrSection(config.radarrInstances)}
        |  PlexConfiguration:
        |    plexWatchlistUrls: ${plex.plexWatchlistUrls.map(HttpClient.redact).mkString(", ")}
-       |    plexTokens: ${plex.plexTokens.map(_ => "REDACTED").mkString(", ")}
+       |    plexTokens: ${plex.plexTokens.map(_ => Redacted).mkString(", ")}
        |    skipFriendSync: ${plex.skipFriendSync}
        |    friendsInclude: ${if (plex.friendsInclude.isEmpty) "all" else plex.friendsInclude.mkString(", ")}
        |    friendsExclude: ${plex.friendsExclude.mkString(", ")}
        |    perUserTags: ${plex.perUserTags}
+       |
+       |${mediaServerSection(config.mediaServers)}
+       |${notificationSection(config.notifications)}""".stripMargin
+  }
+
+  private def sonarrSection(instances: List[SonarrConfiguration]): String =
+    if (instances.isEmpty) "  SonarrConfiguration: not configured (shows will be skipped)\n"
+    else
+      instances.map { s =>
+        s"""  SonarrConfiguration (${s.name}):
+           |    sonarrBaseUrl: ${s.sonarrBaseUrl}
+           |    sonarrApiKey: $Redacted
+           |    sonarrQualityProfileId: ${s.sonarrQualityProfileId}
+           |    sonarrRootFolder: ${s.sonarrRootFolder}
+           |    sonarrBypassIgnored: ${s.sonarrBypassIgnored}
+           |    sonarrSeasonMonitoring: ${s.sonarrSeasonMonitoring}
+           |    sonarrLanguageProfileId: ${s.sonarrLanguageProfileId.fold("not used (Sonarr v4+)")(_.toString)}
+           |    sonarrTagIds: ${s.sonarrTagIds.mkString(",")}
+           |    sonarrAnimeRootFolder: ${s.sonarrAnimeRootFolder.getOrElse("same as sonarrRootFolder")}
+           |    sonarrAnimeQualityProfileId: ${s.sonarrAnimeQualityProfileId.fold("same as sonarrQualityProfileId")(_.toString)}
+           |    routing: ${routing(s.routing)}
+           |""".stripMargin
+      }.mkString("\n")
+
+  private def radarrSection(instances: List[RadarrConfiguration]): String =
+    if (instances.isEmpty) "  RadarrConfiguration: not configured (movies will be skipped)\n"
+    else
+      instances.map { r =>
+        s"""  RadarrConfiguration (${r.name}):
+           |    radarrBaseUrl: ${r.radarrBaseUrl}
+           |    radarrApiKey: $Redacted
+           |    radarrQualityProfileId: ${r.radarrQualityProfileId}
+           |    radarrRootFolder: ${r.radarrRootFolder}
+           |    radarrBypassIgnored: ${r.radarrBypassIgnored}
+           |    radarrAvailability: ${r.radarrAvailability.getOrElse("not set")}
+           |    radarrSkipUnreleased: ${r.radarrSkipUnreleased}
+           |    radarrTagIds: ${r.radarrTagIds.mkString(",")}
+           |    routing: ${routing(r.routing)}
+           |""".stripMargin
+      }.mkString("\n")
+
+  private def routing(r: InstanceRouting): String =
+    if (!r.hasFilters) s"default=${r.isDefault}"
+    else
+      List("genres" -> r.genres, "sources" -> r.sources, "users" -> r.users)
+        .collect { case (label, values) if values.nonEmpty => s"$label=${values.mkString("|")}" }
+        .mkString("", ", ", s", default=${r.isDefault}")
+
+  private def mediaServerSection(servers: List[MediaServerConfig]): String =
+    if (servers.isEmpty) "  MediaServers: none (Jellyfin/Emby favorites sync disabled)\n"
+    else
+      servers.map { m =>
+        s"""  MediaServer (${m.name}):
+           |    type: ${m.serverType}
+           |    baseUrl: ${m.baseUrl}
+           |    apiKey: $Redacted
+           |    users: ${if (m.users.isEmpty) "all" else m.users.mkString(", ")}
+           |    enabled: ${m.enabled}
+           |""".stripMargin
+      }.mkString("\n")
+
+  private def notificationSection(n: NotificationConfiguration): String = {
+    def secret(value: Option[String]): String = value.fold("not set")(_ => Redacted)
+    s"""  NotificationConfiguration:
+       |    enabled: ${n.enabled}
+       |    discordWebhookUrl: ${secret(n.discordWebhookUrl)}
+       |    slackWebhookUrl: ${secret(n.slackWebhookUrl)}
+       |    webhookUrl: ${secret(n.webhookUrl)}
+       |    ntfyUrl: ${secret(n.ntfyUrl)}
+       |    ntfyTopic: ${secret(n.ntfyTopic)}
+       |    gotifyUrl: ${secret(n.gotifyUrl)}
+       |    gotifyToken: ${secret(n.gotifyToken)}
+       |    events: movieAdded=${n.onMovieAdded}, seriesAdded=${n.onSeriesAdded}, error=${n.onError}, tokenExpired=${n.onTokenExpired}
        |""".stripMargin
   }
 }

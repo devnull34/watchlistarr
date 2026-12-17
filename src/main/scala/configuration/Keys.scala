@@ -33,4 +33,52 @@ private[configuration] object Keys {
   val friendsExclude   = "plex.friends.exclude"
   val perUserTags      = "plex.perUserTags"
   val fullSyncInterval = "plex.fullSyncInterval"
+
+  /** Legacy single-instance prefixes (`sonarr.baseUrl`, ...) and list prefixes (`sonarrInstances.0.baseUrl`, ...). */
+  val sonarrPrefix          = "sonarr"
+  val radarrPrefix          = "radarr"
+  val sonarrInstancesPrefix = "sonarrInstances"
+  val radarrInstancesPrefix = "radarrInstances"
+  val jellyfinPrefix        = "jellyfin"
+  val embyPrefix            = "emby"
+  val jellyfinInstances     = "jellyfinInstances"
+  val embyInstances         = "embyInstances"
+
+  /** Keys relative to an instance prefix. */
+  object Instance {
+    val baseUrl             = "baseUrl"
+    val apiKey              = "apikey"
+    val name                = "name"
+    val qualityProfile      = "qualityProfile"
+    val rootFolder          = "rootFolder"
+    val bypassIgnored       = "bypassIgnored"
+    val seasonMonitoring    = "seasonMonitoring"
+    val tags                = "tags"
+    val animeRootFolder     = "animeRootFolder"
+    val animeQualityProfile = "animeQualityProfile"
+    val availability        = "availability"
+    val skipUnreleased      = "skipUnreleased"
+    val routingGenres       = "routing.genres"
+    val routingSources      = "routing.sources"
+    val routingUsers        = "routing.users"
+    val routingDefault      = "routing.default"
+    val users               = "users"
+    val enabled             = "enabled"
+  }
+
+  /** Upper bound when scanning `<list>.<index>.*` keys. */
+  val MaxInstances = 32
+
+  val notificationsEnabled        = "notifications.enabled"
+  val notificationsDiscord        = "notifications.discordWebhookUrl"
+  val notificationsSlack          = "notifications.slackWebhookUrl"
+  val notificationsWebhook        = "notifications.webhookUrl"
+  val notificationsNtfyUrl        = "notifications.ntfyUrl"
+  val notificationsNtfyTopic      = "notifications.ntfyTopic"
+  val notificationsGotifyUrl      = "notifications.gotifyUrl"
+  val notificationsGotifyToken    = "notifications.gotifyToken"
+  val notificationsOnMovieAdded   = "notifications.onMovieAdded"
+  val notificationsOnSeriesAdded  = "notifications.onSeriesAdded"
+  val notificationsOnError        = "notifications.onError"
+  val notificationsOnTokenExpired = "notifications.onTokenExpired"
 }

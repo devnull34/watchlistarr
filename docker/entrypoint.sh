@@ -43,6 +43,24 @@ MAPPINGS=(
   METRICS_PORT=metrics.port
   RUN_ONCE=run.once
   LOG_FORMAT=log.format
+  NOTIFICATIONS_ENABLED=notifications.enabled
+  DISCORD_WEBHOOK_URL=notifications.discordWebhookUrl
+  SLACK_WEBHOOK_URL=notifications.slackWebhookUrl
+  WEBHOOK_URL=notifications.webhookUrl
+  NTFY_URL=notifications.ntfyUrl
+  NTFY_TOPIC=notifications.ntfyTopic
+  GOTIFY_URL=notifications.gotifyUrl
+  GOTIFY_TOKEN=notifications.gotifyToken
+  NOTIFY_ON_MOVIE_ADDED=notifications.onMovieAdded
+  NOTIFY_ON_SERIES_ADDED=notifications.onSeriesAdded
+  NOTIFY_ON_ERROR=notifications.onError
+  NOTIFY_ON_TOKEN_EXPIRED=notifications.onTokenExpired
+  JELLYFIN_BASE_URL=jellyfin.baseUrl
+  JELLYFIN_API_KEY=jellyfin.apikey
+  JELLYFIN_USERS=jellyfin.users
+  EMBY_BASE_URL=emby.baseUrl
+  EMBY_API_KEY=emby.apikey
+  EMBY_USERS=emby.users
 )
 
 for mapping in "${MAPPINGS[@]}"; do

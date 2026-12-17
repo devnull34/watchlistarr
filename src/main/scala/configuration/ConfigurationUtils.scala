@@ -32,21 +32,21 @@ object ConfigurationUtils {
       client: HttpClient,
       startupRetryDelays: List[FiniteDuration] = DefaultStartupRetryDelays
   ): IO[Configuration] = {
-    def opt(key: String): Option[String] = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
-    def bool(key: String): Boolean       = opt(key).flatMap(_.toBooleanOption).getOrElse(false)
+    val opt                        = optReader(configReader)
+    def bool(key: String): Boolean = opt(key).flatMap(_.toBooleanOption).getOrElse(false)
 
-    val sonarrApiKey = opt(Keys.sonarrApiKey)
-    val radarrApiKey = opt(Keys.radarrApiKey)
+    val sonarrTargets = instanceTargets(opt)(Keys.sonarrPrefix, Keys.sonarrInstancesPrefix)
+    val radarrTargets = instanceTargets(opt)(Keys.radarrPrefix, Keys.radarrInstancesPrefix)
 
     val config = for {
       _ <- IO.raiseError(
         new IllegalArgumentException(
           "Neither a Sonarr nor a Radarr API key is configured, at least one of them is required"
         )
-      ).whenA(sonarrApiKey.isEmpty && radarrApiKey.isEmpty)
-      sonarr <- sonarrApiKey.traverse(getSonarrConfig(configReader, client, startupRetryDelays))
+      ).whenA(sonarrTargets.isEmpty && radarrTargets.isEmpty)
+      sonarr <- sonarrTargets.traverse(getSonarrConfig(configReader, client, startupRetryDelays))
       _      <- IO(logger.info("No Sonarr API key configured, shows will not be synced")).whenA(sonarr.isEmpty)
-      radarr <- radarrApiKey.traverse(getRadarrConfig(configReader, client, startupRetryDelays))
+      radarr <- radarrTargets.traverse(getRadarrConfig(configReader, client, startupRetryDelays))
       _      <- IO(logger.info("No Radarr API key configured, movies will not be synced")).whenA(radarr.isEmpty)
       refreshInterval = opt(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds
       plexTokens      = parseList(opt(Keys.plexToken))
@@ -68,10 +68,117 @@ object ConfigurationUtils {
       ),
       metricsEnabled = opt(Keys.metricsEnabled).flatMap(_.toBooleanOption).getOrElse(true),
       metricsPort = opt(Keys.metricsPort).flatMap(_.toIntOption).getOrElse(9090),
-      runOnce = bool(Keys.runOnce)
+      runOnce = bool(Keys.runOnce),
+      notifications = parseNotifications(configReader),
+      mediaServers = parseMediaServers(configReader)
     )
 
     config.flatTap(c => IO(logger.info(ConfigurationRedactor.redactToString(c))))
+  }
+
+  /** Trimmed, non-empty config value lookup. */
+  private def optReader(configReader: ConfigurationReader): String => Option[String] =
+    key => configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
+
+  /** An instance to probe: its config key prefix (`sonarr`, `sonarrInstances.0`, ...) and its display name. */
+  private[configuration] final case class InstanceTarget(prefix: String, name: String) {
+    def key(suffix: String): String = s"$prefix.$suffix"
+  }
+
+  /** Configured instances that have an API key: the legacy single block (`sonarr:`, named `default` unless a `name` is
+    * given) first, then each `sonarrInstances` list entry in order (named `sonarr-<n>` by default). Duplicate names are
+    * suffixed so every instance stays addressable.
+    */
+  private[configuration] def instanceTargets(opt: String => Option[String])(
+      legacyPrefix: String,
+      listPrefix: String
+  ): List[InstanceTarget] = {
+    val legacy = List(legacyPrefix).filter(p => opt(s"$p.${Keys.Instance.apiKey}").isDefined).map { p =>
+      InstanceTarget(p, opt(s"$p.${Keys.Instance.name}").getOrElse("default"))
+    }
+    val listed = (0 until Keys.MaxInstances).toList.flatMap { i =>
+      val p = s"$listPrefix.$i"
+      opt(s"$p.${Keys.Instance.apiKey}").map(_ => InstanceTarget(p, opt(s"$p.${Keys.Instance.name}").getOrElse(s"$legacyPrefix-${i + 1}")))
+    }
+    uniqueNames(legacy ++ listed)
+  }
+
+  private def uniqueNames(targets: List[InstanceTarget]): List[InstanceTarget] =
+    targets.zipWithIndex.map { case (t, i) =>
+      if (targets.take(i).exists(_.name.equalsIgnoreCase(t.name))) {
+        logger.warn(s"Duplicate instance name '${t.name}', renaming to '${t.name}-${i + 1}'")
+        t.copy(name = s"${t.name}-${i + 1}")
+      } else t
+    }
+
+  private def parseRouting(opt: String => Option[String], target: InstanceTarget): InstanceRouting =
+    InstanceRouting(
+      genres = parseList(opt(target.key(Keys.Instance.routingGenres))).toList.sorted,
+      sources = parseList(opt(target.key(Keys.Instance.routingSources))).toList.sorted,
+      users = parseList(opt(target.key(Keys.Instance.routingUsers))).toList.sorted,
+      isDefault = opt(target.key(Keys.Instance.routingDefault)).flatMap(_.toBooleanOption).getOrElse(true)
+    )
+
+  /** `notifications.*` settings. Channels with a blank URL are treated as not configured. */
+  private[configuration] def parseNotifications(configReader: ConfigurationReader): NotificationConfiguration = {
+    val opt                                     = optReader(configReader)
+    def flag(key: String, default: Boolean)     = opt(key).flatMap(_.toBooleanOption).getOrElse(default)
+    NotificationConfiguration(
+      enabled = flag(Keys.notificationsEnabled, default = false),
+      discordWebhookUrl = opt(Keys.notificationsDiscord),
+      slackWebhookUrl = opt(Keys.notificationsSlack),
+      webhookUrl = opt(Keys.notificationsWebhook),
+      ntfyUrl = opt(Keys.notificationsNtfyUrl),
+      ntfyTopic = opt(Keys.notificationsNtfyTopic),
+      gotifyUrl = opt(Keys.notificationsGotifyUrl),
+      gotifyToken = opt(Keys.notificationsGotifyToken),
+      onMovieAdded = flag(Keys.notificationsOnMovieAdded, default = true),
+      onSeriesAdded = flag(Keys.notificationsOnSeriesAdded, default = true),
+      onError = flag(Keys.notificationsOnError, default = true),
+      onTokenExpired = flag(Keys.notificationsOnTokenExpired, default = true)
+    )
+  }
+
+  /** Jellyfin and Emby servers from the legacy `jellyfin:` / `emby:` blocks and the `jellyfinInstances` /
+    * `embyInstances` lists. Entries without both a base URL and an API key are ignored.
+    */
+  private[configuration] def parseMediaServers(configReader: ConfigurationReader): List[MediaServerConfig] = {
+    val opt = optReader(configReader)
+    List(
+      "jellyfin" -> (Keys.jellyfinPrefix, Keys.jellyfinInstances),
+      "emby"     -> (Keys.embyPrefix, Keys.embyInstances)
+    ).flatMap { case (serverType, (legacy, list)) =>
+      instanceTargets(opt)(legacy, list).flatMap(parseMediaServer(opt, serverType))
+    }
+  }
+
+  private def parseMediaServer(opt: String => Option[String], serverType: String)(
+      target: InstanceTarget
+  ): Option[MediaServerConfig] =
+    for {
+      apiKey <- opt(target.key(Keys.Instance.apiKey))
+      raw    <- opt(target.key(Keys.Instance.baseUrl)).orElse {
+        logger.warn(s"$serverType instance '${target.name}' has an API key but no baseUrl, ignoring it")
+        None
+      }
+      url <- normalizeBaseUrl(raw).orElse {
+        logger.warn(s"$serverType instance '${target.name}' has an invalid baseUrl, ignoring it")
+        None
+      }
+    } yield MediaServerConfig(
+      name = if (target.name == "default") serverType else target.name,
+      serverType = serverType,
+      baseUrl = url,
+      apiKey = apiKey,
+      users = parseList(opt(target.key(Keys.Instance.users))).toList.sorted,
+      enabled = opt(target.key(Keys.Instance.enabled)).flatMap(_.toBooleanOption).getOrElse(true)
+    )
+
+  /** Adds `http://` when no scheme is given and drops a trailing slash. */
+  private def normalizeBaseUrl(raw: String): Option[Uri] = {
+    val lower      = raw.toLowerCase
+    val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) raw else s"http://$raw"
+    Uri.fromString(withScheme.stripSuffix("/")).toOption
   }
 
   /** Comma-separated (or YAML list) value, trimmed, empty entries dropped. */
@@ -97,9 +204,7 @@ object ConfigurationUtils {
   /** Configured URL first (with `http://` added only when no scheme is given), then common local defaults. */
   private[configuration] def candidateUrls(configured: Option[String], port: Int): List[Uri] = {
     val fromConfig = configured.map(_.trim).filter(_.nonEmpty).map { raw =>
-      val lower      = raw.toLowerCase
-      val withScheme = if (lower.startsWith("http://") || lower.startsWith("https://")) raw else s"http://$raw"
-      Uri.fromString(withScheme.stripSuffix("/")).getOrElse(throwError(s"Invalid base URL: $raw"))
+      normalizeBaseUrl(raw).getOrElse(throwError(s"Invalid base URL: $raw"))
     }
     (fromConfig.toList ++ possibleLocalHosts.map(h => Uri.unsafeFromString(s"$h:$port"))).distinct
   }
@@ -135,33 +240,43 @@ object ConfigurationUtils {
     }
   }
 
+  /** Probes one Sonarr instance and resolves its quality profiles, root folders, language profile and tags. */
   private def getSonarrConfig(configReader: ConfigurationReader, client: HttpClient, retryDelays: List[FiniteDuration])(
-      apiKey: String
+      target: InstanceTarget
   ): IO[SonarrConfiguration] = {
-    def opt(key: String) = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
-    val urls             = candidateUrls(opt(Keys.sonarrBaseUrl), 8989)
+    val all    = optReader(configReader)
+    val opt    = (suffix: String) => all(target.key(suffix))
+    val app    = appLabel("Sonarr", target)
+    val apiKey = opt(Keys.Instance.apiKey).getOrElse("")
+    val urls   = candidateUrls(opt(Keys.Instance.baseUrl), 8989)
 
     for {
-      url         <- findCorrectUrl(client, "Sonarr")(urls, apiKey, retryDelays)
-      rootFolders <- fetchList[RootFolder](client, "Sonarr")(url, apiKey, "rootFolder")
-      _           <- IO(logger.info(s"Successfully connected to Sonarr at $url"))
-      profiles    <- fetchList[QualityProfile](client, "Sonarr")(url, apiKey, "qualityprofile")
+      url         <- findCorrectUrl(client, app)(urls, apiKey, retryDelays)
+      rootFolders <- fetchList[RootFolder](client, app)(url, apiKey, "rootFolder")
+      _           <- IO(logger.info(s"Successfully connected to $app at $url"))
+      profiles    <- fetchList[QualityProfile](client, app)(url, apiKey, "qualityprofile")
       languageProfileId <- getSonarrLanguageProfileId(client)(url, apiKey)
-      tagIds            <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.sonarrTags)).map(_.toLowerCase))
+      tagIds <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.Instance.tags)).map(_.toLowerCase))
     } yield SonarrConfiguration(
       url,
       apiKey,
-      getQualityProfileId(profiles, opt(Keys.sonarrQualityProfile), "Sonarr"),
-      selectRootFolder(rootFolders, opt(Keys.sonarrRootFolder)),
-      opt(Keys.sonarrBypassIgnored).exists(_.toBooleanOption.contains(true)),
-      opt(Keys.sonarrSeasonMonitoring).getOrElse("all"),
+      getQualityProfileId(profiles, opt(Keys.Instance.qualityProfile), app),
+      selectRootFolder(rootFolders, opt(Keys.Instance.rootFolder)),
+      opt(Keys.Instance.bypassIgnored).exists(_.toBooleanOption.contains(true)),
+      opt(Keys.Instance.seasonMonitoring).getOrElse("all"),
       languageProfileId,
       tagIds,
-      sonarrAnimeRootFolder = opt(Keys.sonarrAnimeRootFolder).map(path => selectRootFolder(rootFolders, Some(path))),
+      sonarrAnimeRootFolder = opt(Keys.Instance.animeRootFolder).map(path => selectRootFolder(rootFolders, Some(path))),
       sonarrAnimeQualityProfileId =
-        opt(Keys.sonarrAnimeQualityProfile).map(name => getQualityProfileId(profiles, Some(name), "Sonarr (anime)"))
+        opt(Keys.Instance.animeQualityProfile).map(name => getQualityProfileId(profiles, Some(name), s"$app (anime)")),
+      name = target.name,
+      routing = parseRouting(all, target)
     )
   }
+
+  /** `Sonarr` for the legacy default instance, `Sonarr (4k)` for named instances. */
+  private def appLabel(app: String, target: InstanceTarget): String =
+    if (target.name == "default") app else s"$app (${target.name})"
 
   /** Sonarr v3 requires a `languageProfileId` when adding a series. Sonarr v4+ removed language profiles (languages
     * moved into custom formats), so `/api/v3/languageprofile` is deprecated: it returns 404, an empty list, or a
@@ -184,27 +299,33 @@ object ConfigurationUtils {
         None
     }
 
+  /** Probes one Radarr instance and resolves its quality profiles, root folders and tags. */
   private def getRadarrConfig(configReader: ConfigurationReader, client: HttpClient, retryDelays: List[FiniteDuration])(
-      apiKey: String
+      target: InstanceTarget
   ): IO[RadarrConfiguration] = {
-    def opt(key: String) = configReader.getConfigOption(key).map(_.trim).filter(_.nonEmpty)
-    val urls             = candidateUrls(opt(Keys.radarrBaseUrl), 7878)
+    val all    = optReader(configReader)
+    val opt    = (suffix: String) => all(target.key(suffix))
+    val app    = appLabel("Radarr", target)
+    val apiKey = opt(Keys.Instance.apiKey).getOrElse("")
+    val urls   = candidateUrls(opt(Keys.Instance.baseUrl), 7878)
 
     for {
-      url         <- findCorrectUrl(client, "Radarr")(urls, apiKey, retryDelays)
-      rootFolders <- fetchList[RootFolder](client, "Radarr")(url, apiKey, "rootFolder")
-      _           <- IO(logger.info(s"Successfully connected to Radarr at $url"))
-      profiles    <- fetchList[QualityProfile](client, "Radarr")(url, apiKey, "qualityprofile")
-      tagIds      <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.radarrTags)).map(_.toLowerCase))
+      url         <- findCorrectUrl(client, app)(urls, apiKey, retryDelays)
+      rootFolders <- fetchList[RootFolder](client, app)(url, apiKey, "rootFolder")
+      _           <- IO(logger.info(s"Successfully connected to $app at $url"))
+      profiles    <- fetchList[QualityProfile](client, app)(url, apiKey, "qualityprofile")
+      tagIds      <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.Instance.tags)).map(_.toLowerCase))
     } yield RadarrConfiguration(
       url,
       apiKey,
-      getQualityProfileId(profiles, opt(Keys.radarrQualityProfile), "Radarr"),
-      opt(Keys.radarrAvailability),
-      selectRootFolder(rootFolders, opt(Keys.radarrRootFolder)),
-      opt(Keys.radarrBypassIgnored).exists(_.toBooleanOption.contains(true)),
+      getQualityProfileId(profiles, opt(Keys.Instance.qualityProfile), app),
+      opt(Keys.Instance.availability),
+      selectRootFolder(rootFolders, opt(Keys.Instance.rootFolder)),
+      opt(Keys.Instance.bypassIgnored).exists(_.toBooleanOption.contains(true)),
       tagIds,
-      radarrSkipUnreleased = opt(Keys.radarrSkipUnreleased).exists(_.toBooleanOption.contains(true))
+      radarrSkipUnreleased = opt(Keys.Instance.skipUnreleased).exists(_.toBooleanOption.contains(true)),
+      name = target.name,
+      routing = parseRouting(all, target)
     )
   }
 
