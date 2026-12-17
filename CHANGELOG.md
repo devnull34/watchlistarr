@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## [2.0.0] - 2026-12-17
 
 ### Web UI security (setup token, CSRF, rate limiting, sessions, TLS)
 - **One-time setup token.** While `config/auth.json` doesn't exist, a random `XXXX-XXXX-XXXX-XXXX` token is printed in

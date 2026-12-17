@@ -406,6 +406,22 @@ sbt test
 docker build -t watchlistarr:local -f docker/Dockerfile .
 ```
 
+## Credits & Acknowledgments
+
+This project is a ground-up v2.0 fork of the original [nylonee/watchlistarr](https://github.com/nylonee/watchlistarr) by [@nylonee](https://github.com/nylonee).
+
+Thank you to the contributors whose pull requests and open issues on the original repository were adopted, adapted, or resolved in this fork:
+
+- **[@fezster](https://github.com/fezster)** — [PR #229](https://github.com/nylonee/watchlistarr/pull/229) (fix `403 Forbidden` on redirects) & [PR #231](https://github.com/nylonee/watchlistarr/pull/231) (`radarr.availability` & startup version logging)
+- **[@avaly](https://github.com/avaly)** — [PR #226](https://github.com/nylonee/watchlistarr/pull/226) / [Issue #225](https://github.com/nylonee/watchlistarr/issues/225) (Plex GraphQL & watchlist requests)
+- **[@saulodias](https://github.com/saulodias)** — [PR #224](https://github.com/nylonee/watchlistarr/pull/224) (`eclipse-temurin:21-alpine` base image, later upgraded to Java 25)
+- **[@mrj214](https://github.com/mrj214)** & **[@btouellette](https://github.com/btouellette)** — [PR #221](https://github.com/nylonee/watchlistarr/pull/221) & [PR #219](https://github.com/nylonee/watchlistarr/pull/219) (Plex Watchlist `discover.provider.plex.tv` URL)
+- **[@nylonee](https://github.com/nylonee)** — [PR #215](https://github.com/nylonee/watchlistarr/pull/215) (`HttpClient` leak refactor, expanded with shared Ember client & lean JVM defaults)
+- **[@Jno21](https://github.com/Jno21)** & **[@AhmedNSidd](https://github.com/AhmedNSidd)** — [PR #212](https://github.com/nylonee/watchlistarr/pull/212) & [PR #149](https://github.com/nylonee/watchlistarr/pull/149) (`radarr.availability`)
+- **[@troshab](https://github.com/troshab)**, **[@AhmedNSidd](https://github.com/AhmedNSidd)** & **[@malon64](https://github.com/malon64)** — [PR #196](https://github.com/nylonee/watchlistarr/pull/196), [PR #150](https://github.com/nylonee/watchlistarr/pull/150) & [Issue #230](https://github.com/nylonee/watchlistarr/issues/230) (Sonarr v4 / Radarr v5+ & `importlistexclusion`)
+- **[@petercockroach](https://github.com/petercockroach)** & **[@glensc](https://github.com/glensc)** — [PR #202](https://github.com/nylonee/watchlistarr/pull/202) & [PR #188](https://github.com/nylonee/watchlistarr/pull/188) (`config-template.yaml` clarity & top-level keys)
+- **[@Shah-do](https://github.com/Shah-do)** & **[@Juxsta](https://github.com/Juxsta)** — [Issue #206](https://github.com/nylonee/watchlistarr/issues/206) (friends filter), [Issue #205](https://github.com/nylonee/watchlistarr/issues/205) / [Issue #201](https://github.com/nylonee/watchlistarr/issues/201) (multi-tags & multi-instance), and [Issue #160](https://github.com/nylonee/watchlistarr/issues/160) (anime root/profile)
+
 ## Links
 
 [Configuration guide](CONFIGURATION.md) · [Config template](src/main/resources/config-template.yaml) ·

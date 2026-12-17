@@ -3,7 +3,7 @@ ThisBuild / scalaVersion := "2.13.18"
 lazy val root = (project in file("."))
   .settings(
     name                 := "watchlistarr",
-    version              := "0.2.7",
+    version              := "2.0.0",
     assembly / mainClass := Some("Server"),
     scalacOptions ++= Seq("-deprecation", "-feature", "-Wunused:imports"),
     Compile / resourceGenerators += Def.task {
