@@ -76,9 +76,9 @@ in `JAVA_OPTS`.
 **Precedence:** a key set in `config.yaml` wins over the matching environment variable.
 
 **Hot reload:** the file is checked every 30 seconds and Web UI saves apply immediately; a successful reload triggers a
-full sync. Changes to the HTTP/HTTPS listeners (ports, enable flags, keystore) and `LOG_FORMAT` need a restart; the Web
-UI tells you when. If a reload fails (invalid YAML, Sonarr/Radarr unreachable, unknown profile or root folder), the
-previous configuration keeps running and the error is shown on the Status tab.
+full sync. Changes to the HTTP/HTTPS listeners (ports, enable flags, keystore) need a restart; the Web UI tells you when.
+If a reload fails (invalid YAML, Sonarr/Radarr unreachable, unknown profile or root folder), the previous configuration
+keeps running and the error is shown on the Status tab.
 
 ```yaml
 interval:
@@ -354,16 +354,14 @@ single (legacy) Sonarr/Radarr/Jellyfin/Emby instance; use `config.yaml` for mult
 | `WEBUI_TLS_HOSTNAMES` | — | `webui.tlsHostnames` (comma-separated extra SANs) |
 | `WEBUI_SETUP_TOKEN` | random, logged | One-time token required to create the Web UI account (environment only) |
 | `PUID` / `PGID` | root | Run as this user/group; `/app/config` is `chown`ed to it at start |
+| `METRICS_ENABLED` | `true` | `metrics.enabled` (gates `/metrics`; `/healthz` always stays enabled) |
 | `METRICS_PORT` | `9090` | `metrics.port`, fallback for the HTTP port |
 | `LOG_LEVEL` | `INFO` | `log.level` |
-| `LOG_FORMAT` | `text` | `text` or `json`, read at startup from the environment only |
+| `LOG_FORMAT` | `text` | `log.format` (`text` or `json`, hot-reloaded) |
 | `RUN_ONCE` | `false` | Run one full sync and exit (same as `--once`) |
 | `JAVA_TOOL_OPTIONS` | see below | Replaces the default JVM flags |
 | `JAVA_OPTS` | — | Extra JVM flags for the launcher; win over the defaults |
 | `HEALTHCHECK_FILE` | `/tmp/watchlistarr-healthy` | Marker touched after each successful cycle |
-
-`METRICS_ENABLED` is still accepted but has no effect: `/metrics` and `/healthz` are always served on the enabled
-listeners.
 
 The app writes its active listeners to `/tmp/watchlistarr-health-port`, so the container healthcheck finds ports set in
 `config.yaml` or the Web UI; the environment variables are only a fallback before that file exists.
@@ -388,6 +386,8 @@ Set `LOG_FORMAT=json` for structured output.
   `ghcr.io/devnull34/watchlistarr` (`latest` from `main`, plus a `sha-` tag per commit).
 - Lean JVM defaults via `JAVA_TOOL_OPTIONS`: `-Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m -XX:+UseSerialGC
   -XX:+ExitOnOutOfMemoryError`. Set `JAVA_TOOL_OPTIONS` to replace them, or `JAVA_OPTS` to override single flags.
+  Because the JVM is already capped, you do not need `mem_limit` in `docker-compose.yml` (if you do set a host limit,
+  keep it at `512m` or higher to leave room for Metaspace and JVM native overhead).
 - The container runs as root unless `PUID` (and optionally `PGID`) is set; then `/app/config` is `chown`ed to that
   user and the app runs as it via `su-exec` (useful on TrueNAS/Unraid bind mounts).
 - `HEALTHCHECK` probes `/healthz` on the recorded listeners (HTTP first, then HTTPS), with a 4-minute start period.
