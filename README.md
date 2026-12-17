@@ -82,7 +82,7 @@ keeps running and the error is shown on the Status tab.
 
 ```yaml
 interval:
-  seconds: 120                # RSS poll interval (+0-20 % jitter)
+  seconds: 120                # RSS poll interval (minimum 10; +0-20 % jitter)
 
 plex:
   token: [YOUR-PLEX-TOKEN]    # one or more
@@ -92,9 +92,11 @@ plex:
     exclude: [some-friend]    # never these; exclude wins
   perUserTags: false          # tag adds with the requesting user's name
   fullSyncInterval: 19        # minutes, or "1 hour", "45min" (minimum 1 minute)
+  # watchlist1: https://rss.plex.tv/your-feed-id   # optional manual RSS URLs
 
 sonarrInstances:
   - name: main
+    enabled: true
     baseUrl: http://sonarr:8989
     apikey: YOUR-SONARR-KEY
     qualityProfile: HD-1080p          # default: first profile
@@ -105,6 +107,7 @@ sonarrInstances:
     animeQualityProfile: Anime
     bypassIgnored: false              # true = ignore the import-list exclusion list
   - name: anime
+    enabled: true
     baseUrl: http://sonarr-anime:8989
     apikey: YOUR-OTHER-KEY
     routing:
@@ -113,11 +116,17 @@ sonarrInstances:
 
 radarrInstances:
   - name: main
+    enabled: true
     baseUrl: http://radarr:7878
     apikey: YOUR-RADARR-KEY
+    qualityProfile: HD-1080p          # default: first profile
+    rootFolder: /movies               # default: first accessible root folder
     availability: released            # minimumAvailability sent to Radarr
     skipUnreleased: false             # skip movies whose status is below availability
+    tags: [watchlistarr]
+    bypassIgnored: false
   - name: kids
+    enabled: true
     baseUrl: http://radarr-kids:7878
     apikey: YOUR-KIDS-KEY
     routing:
@@ -135,16 +144,23 @@ embyInstances:
   - name: emby
     baseUrl: http://emby:8096
     apikey: YOUR-EMBY-KEY
+    users: []                         # empty = every user
+    enabled: true
 
 notifications:
   enabled: true
   discordWebhookUrl: https://discord.com/api/webhooks/...
+  # slackWebhookUrl: https://hooks.slack.com/services/...
+  # webhookUrl: https://example.com/hook
   ntfyUrl: https://ntfy.sh
   ntfyTopic: watchlistarr
   # ntfyToken: tk_...                 # or ntfyUsername / ntfyPassword
+  # gotifyUrl: https://gotify.example.com
+  # gotifyToken: Axxxxxxxxxxxxxxx
   telegram:
     botToken: "123456:ABC-DEF..."
     chatId: "123456789"
+    # disableNotification: false
   # pushover:   { appToken: ..., userKey: ..., priority: 0, sound: pushover, device: phone }
   # pushbullet: { accessToken: o.XXXX, channelTag: my-channel }
   # email:
@@ -170,8 +186,13 @@ webui:
   # tlsKeystorePassword: watchlistarr
   # tlsHostnames: [watchlistarr.home.arpa, 192.168.1.10]   # extra SANs for the generated certificate
 
+metrics:
+  enabled: true                       # serves /metrics (/healthz is always on)
+  port: 9090                          # fallback HTTP port when webui.httpPort is unset
+
 log:
   level: INFO                         # applied at runtime
+  format: text                        # text or json, applied at runtime
 ```
 
 The single-instance blocks `sonarr:`, `radarr:`, `jellyfin:` and `emby:` (same keys as one list entry) are still
@@ -310,10 +331,10 @@ calls need the `X-Requested-With: XMLHttpRequest` header (see CSRF above).
 Environment variables are mapped to configuration keys by [entrypoint.sh](docker/entrypoint.sh). They describe a
 single (legacy) Sonarr/Radarr/Jellyfin/Emby instance; use `config.yaml` for multiple instances or routing.
 
-> [!WARNING]
-> An instance defined through environment variables (e.g. `SONARR_API_KEY`) is always loaded in addition to the
-> instances in `config.yaml`, and it does not appear in the Web UI Settings. Once you manage instances in the Web UI,
-> remove the matching `*_API_KEY` / `*_BASE_URL` variables from your compose file.
+> [!NOTE]
+> When `config.yaml` defines `*Instances` (`sonarrInstances`, `radarrInstances`, `jellyfinInstances`, `embyInstances`),
+> any legacy `SONARR_*`, `RADARR_*`, `JELLYFIN_*`, or `EMBY_*` environment variables for that service type are ignored
+> with a startup warning. Once you manage instances in the Web UI, remove the old env vars from your compose file.
 
 | Variable | Default | Key |
 |---|---|---|
