@@ -82,6 +82,7 @@ final class JellyfinEmbyClient(client: Client[IO]) {
   private def getJson(uri: Uri, apiKey: String): IO[Json] =
     client.expect[Json](
       Request[IO](Method.GET, uri).putHeaders(
+        Header.Raw(CIString("Authorization"), s"""MediaBrowser Token="$apiKey""""),
         Header.Raw(CIString("X-Emby-Token"), apiKey),
         Header.Raw(CIString("Accept"), "application/json")
       )
