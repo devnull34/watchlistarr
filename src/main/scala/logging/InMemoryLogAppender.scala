@@ -8,6 +8,7 @@ import ch.qos.logback.core.AppenderBase
 final case class LogEntry(id: Long, timestamp: Long, level: String, logger: String, message: String)
 
 /** Logback appender that keeps the latest [[InMemoryLogAppender.Capacity]] log entries in memory for the Web UI.
+  * Messages are passed through [[LogSanitizer]].
   *
   * Logback instantiates the appender from `logback.xml`; entries are stored in the companion object so they can be
   * read without a reference to the appender instance.
@@ -73,8 +74,9 @@ object InMemoryLogAppender {
     count = 0
   }
 
-  private def render(event: ILoggingEvent): String =
-    Option(event.getThrowableProxy).fold(event.getFormattedMessage) { t =>
+  /** The message (plus the exception summary), passed through [[LogSanitizer]]. */
+  private[logging] def render(event: ILoggingEvent): String =
+    LogSanitizer(Option(event.getThrowableProxy).fold(event.getFormattedMessage) { t =>
       s"${event.getFormattedMessage} - ${t.getClassName}: ${t.getMessage}"
-    }
+    })
 }

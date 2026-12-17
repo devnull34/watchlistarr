@@ -300,7 +300,7 @@ Enable with `webui.enabled: true` or `WEBUI_ENABLED=true`.
   (last 500 lines, level filter, pause) and **Config File** (raw `config.yaml` editor). Saving from Settings rewrites
   `config.yaml` without comments; unmanaged keys are kept.
 - **HTTPS**: with `webui.httpsEnabled: true` and no `webui.tlsKeystorePath`, a self-signed RSA-2048 PKCS12 keystore
-  valid for 10 years is generated with `keytool` at `config/watchlistarr.p12`. Its SAN covers `localhost`, `127.0.0.1`,
+  valid for 10 years is generated with `keytool` at `config/watchlistarr.p12` (mode `600`). Its SAN covers `localhost`, `127.0.0.1`,
   this host's name and IP, and any `webui.tlsHostnames` (delete the file to regenerate it after changing them). Bring
   your own certificate by pointing `tlsKeystorePath` / `tlsKeystorePassword` at a PKCS12 file: a configured path that
   does not exist is reported as an error and is never generated or overwritten. If the keystore can't be loaded, HTTPS
@@ -328,7 +328,10 @@ calls need the `X-Requested-With: XMLHttpRequest` header (see CSRF above).
 
 ## Environment variables
 
-Environment variables are mapped to configuration keys by [entrypoint.sh](docker/entrypoint.sh). They describe a
+Environment variables are read by the application itself and mapped to configuration keys by
+[SystemPropertyReader.scala](src/main/scala/configuration/SystemPropertyReader.scala) (`EnvironmentVariables`), so
+secrets are never passed on the command line. Precedence: `config.yaml`, then `-D` system properties, then environment
+variables. They describe a
 single (legacy) Sonarr/Radarr/Jellyfin/Emby instance; use `config.yaml` for multiple instances or routing.
 
 > [!NOTE]
@@ -398,7 +401,8 @@ The app writes its active listeners to `/tmp/watchlistarr-health-port`, so the c
 
 Skip reasons: `duplicate`, `missing_id`, `unrouted`, `unconfigured`.
 
-Each cycle logs its duration and counts. Plex tokens, RSS feed IDs, API keys and webhook URLs are redacted from logs.
+Each cycle logs its duration and counts. Plex tokens, RSS feed IDs, API keys, passwords, webhook URLs and user info in
+URLs are redacted from logs (console and Live Logs), and YAML errors never quote the offending line.
 Set `LOG_FORMAT=json` for structured output.
 
 ## Runtime

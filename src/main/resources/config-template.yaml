@@ -188,7 +188,7 @@
 ## Tag items in Sonarr/Radarr with the (sanitized) username of the friend who watchlisted them. DEFAULT: false
 #  perUserTags: false
 
-## How often the full sync (own watchlists via token, friends' watchlists, RSS) runs.
+## How often the full sync (own watchlists via token, friends' watchlists, RSS, Jellyfin/Emby favorites) runs.
 ## A number is minutes, or use a duration such as "1 hour" / "45min". DEFAULT: 19 (minimum 1)
 #  fullSyncInterval: 19
 

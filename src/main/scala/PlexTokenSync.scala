@@ -272,10 +272,12 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
       }
     }
 
-  /** `default` (the legacy single instance) is shown as the host of its URL, so messages name a real instance. */
+  /** `default` (the legacy single instance) is shown as the host (and port) of its URL, so messages name a real
+    * instance. User info in the URL is never shown.
+    */
   private def displayName(name: String, baseUrl: org.http4s.Uri): String =
     if (name != "default") name
-    else baseUrl.authority.map(_.renderString).getOrElse(name)
+    else baseUrl.host.map(h => h.renderString + baseUrl.port.fold("")(p => s":$p")).getOrElse(name)
 
   private def cacheKey(app: String, baseUrl: org.http4s.Uri, apiKey: String): String =
     s"$app|$baseUrl|${apiKey.hashCode}"
@@ -327,8 +329,8 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
     val run    = syncCategory(metrics, notifier, cachedLibraries) _
 
     for {
-      movies  <- run("movie", "Radarr", radarrTargets, items.filter(_.category == "movie"))
-      series  <- run("show", "Sonarr", sonarrTargets, items.filter(_.category == "show"))
+      movies  <- run("Radarr", radarrTargets, items.filter(_.category == "movie"))
+      series  <- run("Sonarr", sonarrTargets, items.filter(_.category == "show"))
       unknown <- EitherT.liftF[IO, Throwable, List[Outcome]](others.traverse(unrecognized(metrics)))
     } yield s"watchlist=${items.size}, radarr=${movies._1}, sonarr=${series._1}, " +
       Outcome.summary("added", movies._2 ++ series._2 ++ unknown)
@@ -353,7 +355,6 @@ object PlexTokenSync extends PlexUtils with SonarrUtils with RadarrUtils {
     * reported as aborted (with that error) once every other instance was processed.
     */
   private def syncCategory(metrics: Option[Metrics], notifier: Notifier, cachedLibraries: Boolean)(
-      category: String,
       app: String,
       targets: List[ArrTarget],
       items: List[Item]

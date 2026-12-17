@@ -161,24 +161,27 @@ docker run \
 #### Docker Environment Variable Configuration
 If the above config file is proving difficult to implement, the alternative way is to use Environment Variables to configure your application.
 
-Let's modify the SONARR URL as an example. The full list of possible Environment Variables are in [this file](https://github.com/devnull34/watchlistarr/blob/main/docker/entrypoint.sh) (and in the README).
+Let's modify the SONARR URL as an example. The full list of possible Environment Variables is in the README and in the `EnvironmentVariables.Mappings` table of [this file](https://github.com/devnull34/watchlistarr/blob/main/src/main/scala/configuration/SystemPropertyReader.scala).
 
-The line that we're looking for in its `MAPPINGS` table is:
-```bash
-  SONARR_BASE_URL=sonarr.baseUrl
+The line that we're looking for in that table is:
+```scala
+"SONARR_BASE_URL" -> "sonarr.baseUrl",
 ```
 
-This tells Docker to take an environment variable called `SONARR_BASE_URL`, and convert it into a Java property that the application can understand (called `sonarr.baseUrl`). This directly translates into a line that you can add to your docker command:
+This tells watchlistarr to read the environment variable `SONARR_BASE_URL` as the configuration key `sonarr.baseUrl`. The application reads it directly (it is not passed on the command line, so secrets never appear in the process list). This directly translates into a line that you can add to your docker command:
 ```bash
 -e SONARR_BASE_URL=http://192.168.1.12:8989
 ```
 
 If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml), the line says:
 ```yaml
-#  baseUrl: "127.0.0.1:8989" # Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "127.0.0.1:8989"
+## Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "localhost:8989"
+#  baseUrl: "127.0.0.1:8989"
 ```
 
-From this, you know that the default is `127.0.0.1:8989` if you don't specify the environment variable. You also know that you have to provide the `http://` (if applicable) and the port number here.
+From this, you know that without the setting watchlistarr probes `localhost:8989`, `127.0.0.1:8989` and
+`host.docker.internal:8989`. Include the port and any URL base; `http://` is added when no scheme is given (use
+`https://` explicitly for TLS).
 
 ## Java
 
@@ -222,25 +225,27 @@ java "-DconfigPath=config/config.yaml" -Xmx192m -jar watchlistarr.jar
 #### Providing Java properties directly
 The second way to configure a Java application is to provide properties directly.
 
-Let's modify the SONARR URL as an example. The full list of possible java properties are in [this file](https://github.com/devnull34/watchlistarr/blob/main/docker/entrypoint.sh).
+Let's modify the SONARR URL as an example. The full list of possible java properties is the `EnvironmentVariables.Mappings` table in [this file](https://github.com/devnull34/watchlistarr/blob/main/src/main/scala/configuration/SystemPropertyReader.scala).
 
-The line that we're looking for in its `MAPPINGS` table is:
-```bash
-  SONARR_BASE_URL=sonarr.baseUrl
+The line that we're looking for in that table is:
+```scala
+"SONARR_BASE_URL" -> "sonarr.baseUrl",
 ```
-This is a script (used only for Docker unfortunately) that turns Docker environment variables into Java properties. 
-
-Usually, `$SONARR_BASE_URL` is provided by Docker in this script. However since we are running the application natively, we need to provide this manually:
+The right-hand side is the Java property. Natively you can either set the environment variable `SONARR_BASE_URL`
+(read by the application in every environment, not only Docker) or pass the property:
 ```bash
 "-Dsonarr.baseUrl=http://192.168.1.12:8989"
 ```
 
 If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml), the line says:
 ```yaml
-#  baseUrl: "127.0.0.1:8989" # Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "127.0.0.1:8989"
+## Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "localhost:8989"
+#  baseUrl: "127.0.0.1:8989"
 ```
 
-From this, you know that the default is `127.0.0.1:8989` if you don't specify the environment variable. You also know that you have to provide the `http://` (if applicable) and the port number here.
+From this, you know that without the setting watchlistarr probes `localhost:8989`, `127.0.0.1:8989` and
+`host.docker.internal:8989`. Include the port and any URL base; `http://` is added when no scheme is given (use
+`https://` explicitly for TLS).
 
 ### Starting Watchlistarr on Windows startup
 

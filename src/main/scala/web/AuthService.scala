@@ -253,7 +253,12 @@ object AuthService {
             case Right(record) => State.Ready(record)
             case Left(err) =>
               val msg = s"${file.getFileName} is unreadable, delete it to create a new account"
-              logger.error(s"$msg: ${err.getMessage}")
+              // A parsing failure message quotes the file's content (hash, signing secret): never log it
+              val reason = err match {
+                case _: io.circe.ParsingFailure => "not valid JSON"
+                case other                      => other.getMessage
+              }
+              logger.error(s"$msg: $reason")
               State.Broken(msg)
           }
       }

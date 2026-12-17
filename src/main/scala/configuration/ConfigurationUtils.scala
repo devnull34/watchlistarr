@@ -405,10 +405,10 @@ object ConfigurationUtils {
       case None =>
         retryDelays match {
           case delay :: rest =>
-            IO(logger.warn(s"$app is not reachable yet (tried ${urls.mkString(", ")}), retrying in $delay")) >>
+            IO(logger.warn(s"$app is not reachable yet (tried ${urls.map(HttpClient.redact).mkString(", ")}), retrying in $delay")) >>
               IO.sleep(delay) >> findCorrectUrl(client, app)(urls, apiKey, rest)
           case Nil =>
-            IO(logger.warn(s"$app is not reachable, giving up probing and using ${urls.head}")).as(urls.head)
+            IO(logger.warn(s"$app is not reachable, giving up probing and using ${HttpClient.redact(urls.head)}")).as(urls.head)
         }
     }
   }
@@ -426,7 +426,7 @@ object ConfigurationUtils {
     for {
       url         <- findCorrectUrl(client, app)(urls, apiKey, retryDelays)
       rootFolders <- fetchList[RootFolder](client, app)(url, apiKey, "rootFolder")
-      _           <- IO(logger.info(s"Successfully connected to $app at $url"))
+      _           <- IO(logger.info(s"Successfully connected to $app at ${HttpClient.redact(url)}"))
       profiles    <- fetchList[QualityProfile](client, app)(url, apiKey, "qualityprofile")
       languageProfileId <- getSonarrLanguageProfileId(client)(url, apiKey)
       tagIds <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.Instance.tags)).map(_.toLowerCase))
@@ -485,7 +485,7 @@ object ConfigurationUtils {
     for {
       url         <- findCorrectUrl(client, app)(urls, apiKey, retryDelays)
       rootFolders <- fetchList[RootFolder](client, app)(url, apiKey, "rootFolder")
-      _           <- IO(logger.info(s"Successfully connected to $app at $url"))
+      _           <- IO(logger.info(s"Successfully connected to $app at ${HttpClient.redact(url)}"))
       profiles    <- fetchList[QualityProfile](client, app)(url, apiKey, "qualityprofile")
       tagIds      <- ArrClient.ensureTags(client)(url, apiKey, parseList(opt(Keys.Instance.tags)).map(_.toLowerCase))
     } yield RadarrConfiguration(
@@ -509,7 +509,7 @@ object ConfigurationUtils {
   ): IO[List[T]] =
     toArr(client)(url, apiKey, endpoint).map {
       case Right(res) => res.as[List[T]].getOrElse(List.empty)
-      case Left(err)  => throwError(s"Unable to connect to $app at $url, with error $err")
+      case Left(err)  => throwError(s"Unable to connect to $app at ${HttpClient.redact(url)}, with error $err")
     }
 
   /** A configured profile name must always match (case-insensitive), even when only one profile exists. Without a

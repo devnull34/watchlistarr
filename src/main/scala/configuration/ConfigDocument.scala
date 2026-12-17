@@ -287,7 +287,7 @@ object ConfigDocument {
   def toYaml(doc: ConfigDocument, existingYaml: String = ""): Either[String, String] =
     validate(doc).flatMap { _ =>
       Try(Option(new Yaml().load[Object](existingYaml))).toEither.left
-        .map(e => s"Invalid existing YAML: ${e.getMessage}")
+        .map(e => s"Invalid existing YAML: ${FileAndSystemPropertyReader.yamlError(e)}")
         .map {
           case Some(m: util.Map[_, _]) =>
             val copy = new util.LinkedHashMap[String, Object]()

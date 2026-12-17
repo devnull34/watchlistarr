@@ -8,7 +8,7 @@ import io.circe.syntax._
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 
-/** `log.format` = `json` or plain text. Read from `-Dlog.format` / `LOG_FORMAT` at startup and from the configuration
+/** `log.format` = `json` or plain text. Every line is passed through [[LogSanitizer]]. Read from `-Dlog.format` / `LOG_FORMAT` at startup and from the configuration
   * (`log.format` in config.yaml) whenever it is (re)loaded, see [[ConfigurableConsoleEncoder.setFormat]].
   */
 object ConfigurableConsoleEncoder {
@@ -45,17 +45,17 @@ class ConfigurableConsoleEncoder extends EncoderBase[ILoggingEvent] {
         "level"     -> event.getLevel.toString.asJson,
         "thread"    -> event.getThreadName.asJson,
         "logger"    -> event.getLoggerName.asJson,
-        "message"   -> event.getFormattedMessage.asJson
+        "message"   -> LogSanitizer(event.getFormattedMessage).asJson
       )
       val exceptionField: Option[(String, Json)] =
         Option(event.getThrowableProxy).map { tp =>
-          "exception" -> ThrowableProxyUtil.asString(tp).asJson
+          "exception" -> LogSanitizer(ThrowableProxyUtil.asString(tp)).asJson
         }
       val allFields = baseFields ++ exceptionField
       val jsonLine = Json.obj(allFields: _*).noSpaces + "\n"
       jsonLine.getBytes(StandardCharsets.UTF_8)
     } else {
-      patternLayout.doLayout(event).getBytes(StandardCharsets.UTF_8)
+      LogSanitizer(patternLayout.doLayout(event)).getBytes(StandardCharsets.UTF_8)
     }
   }
 

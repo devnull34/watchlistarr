@@ -121,4 +121,14 @@ class HttpClientSpec extends AnyFlatSpec with Matchers {
     HttpClient.redact(Uri.unsafeFromString("https://rss.plex.tv/0123-secret-feed?format=json")).toString shouldBe
       "https://rss.plex.tv/REDACTED?format=json"
   }
+
+  it should "remove user info (basic-auth credentials) from URLs" in {
+    HttpClient.redact(Uri.unsafeFromString("http://admin:hunter2@sonarr.local:8989/api/v3/series")).toString shouldBe
+      "http://sonarr.local:8989/api/v3/series"
+  }
+
+  "HttpClient.RedirectSensitiveHeaders" should "cover every credential header sent by watchlistarr" in {
+    HttpClient.RedirectSensitiveHeaders.map(_.toString.toLowerCase) shouldBe
+      Set("x-api-key", "x-plex-token", "x-emby-token", "x-gotify-key", "access-token")
+  }
 }

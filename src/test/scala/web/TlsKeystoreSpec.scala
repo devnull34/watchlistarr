@@ -40,6 +40,14 @@ class TlsKeystoreSpec extends AnyFlatSpec with Matchers {
     Files.getLastModifiedTime(path) shouldBe modified
   }
 
+  "TlsKeystore.restrictPermissions" should "make the keystore readable by its owner only (0600) where POSIX permissions exist" in {
+    val path = Files.createTempFile("watchlistarr", ".p12")
+    TlsKeystore.restrictPermissions(path)
+    if (path.getFileSystem.supportedFileAttributeViews().contains("posix"))
+      java.nio.file.attribute.PosixFilePermissions.toString(Files.getPosixFilePermissions(path)) shouldBe "rw-------"
+    else Files.exists(path) shouldBe true
+  }
+
   "TlsKeystore.keystorePath" should "default to watchlistarr.p12 in the config folder" in {
     val dir = tempDir()
     TlsKeystore.keystorePath(WebUiConfiguration(), dir.toFile) shouldBe dir.resolve("watchlistarr.p12")

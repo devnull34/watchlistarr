@@ -2,7 +2,9 @@ package configuration
 
 import http.HttpClient
 
-/** Renders the configuration for logging with every secret (API keys, tokens, webhook URLs) redacted. */
+/** Renders the configuration for logging with every secret (API keys, tokens, passwords, webhook URLs, RSS feed ids,
+  * user info in base URLs) redacted.
+  */
 object ConfigurationRedactor {
 
   private val Redacted = "REDACTED"
@@ -45,7 +47,7 @@ object ConfigurationRedactor {
     else
       instances.map { s =>
         s"""  SonarrConfiguration (${s.name}):
-           |    sonarrBaseUrl: ${s.sonarrBaseUrl}
+           |    sonarrBaseUrl: ${HttpClient.redact(s.sonarrBaseUrl)}
            |    sonarrApiKey: $Redacted
            |    sonarrQualityProfileId: ${s.sonarrQualityProfileId}
            |    sonarrRootFolder: ${s.sonarrRootFolder}
@@ -64,7 +66,7 @@ object ConfigurationRedactor {
     else
       instances.map { r =>
         s"""  RadarrConfiguration (${r.name}):
-           |    radarrBaseUrl: ${r.radarrBaseUrl}
+           |    radarrBaseUrl: ${HttpClient.redact(r.radarrBaseUrl)}
            |    radarrApiKey: $Redacted
            |    radarrQualityProfileId: ${r.radarrQualityProfileId}
            |    radarrRootFolder: ${r.radarrRootFolder}
@@ -89,7 +91,7 @@ object ConfigurationRedactor {
       servers.map { m =>
         s"""  MediaServer (${m.name}):
            |    type: ${m.serverType}
-           |    baseUrl: ${m.baseUrl}
+           |    baseUrl: ${HttpClient.redact(m.baseUrl)}
            |    apiKey: $Redacted
            |    users: ${if (m.users.isEmpty) "all" else m.users.mkString(", ")}
            |    enabled: ${m.enabled}

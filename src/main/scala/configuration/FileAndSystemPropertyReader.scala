@@ -3,6 +3,7 @@ package configuration
 import cats.effect.IO
 import org.slf4j.LoggerFactory
 import org.yaml.snakeyaml.Yaml
+import org.yaml.snakeyaml.error.MarkedYAMLException
 
 import java.io.{File, FileInputStream}
 import java.nio.charset.StandardCharsets
@@ -26,18 +27,16 @@ object FileAndSystemPropertyReader extends FileBackedReader {
   def configFile: File =
     new File(SystemPropertyReader.getConfigOption("configPath").getOrElse("config/config.yaml"))
 
-  // Returns the last modified time of the config file, if it exists
-  def lastModifiedMillis: Option[Long] =
-    if (configFile.exists()) Some(configFile.lastModified()) else None
-
-  // Reads and parses configFile fresh, returning a ConfigurationReader or error
+  /** Reads and parses `file` fresh. A missing file reads system properties / environment variables only. Parse errors
+    * never contain the file's content (see [[yamlError]]).
+    */
   def readFresh(file: File = configFile): Either[Throwable, ConfigurationReader] = {
     val yaml = new Yaml()
 
     if (!file.exists()) {
       Right(SystemPropertyReader)
     } else {
-      Try(Using.resource(new FileInputStream(file))(yaml.load[Object](_))).toEither.flatMap {
+      Try(Using.resource(new FileInputStream(file))(yaml.load[Object](_))).toEither.left.map(e => new IllegalArgumentException(yamlError(e))).flatMap {
         case null                    => Right(new FreshYamlReader(Map.empty)) // Empty YAML file, treat as empty config
         case loaded: util.Map[_, _] => Right(new FreshYamlReader(flattenYaml(loaded.asScala.map { case (k, v) => k.toString -> (v: Any) }.toMap)))
         case _                       => Left(new IllegalArgumentException("YAML root is not a map"))
@@ -45,7 +44,7 @@ object FileAndSystemPropertyReader extends FileBackedReader {
     }
   }
 
-  // Initial snapshot, for backwards compatibility
+  /** Startup snapshot of `config.yaml` (created from `config-template.yaml` when missing), read by [[getConfigOption]]. */
   private lazy val data: Map[String, String] = {
     val yaml = new Yaml()
     val file = configFile
@@ -77,12 +76,12 @@ object FileAndSystemPropertyReader extends FileBackedReader {
       }
     } catch {
       case e: Exception =>
-        logger.debug(s"Failed to read from config.yaml: ${e.getMessage}")
+        logger.debug(s"Failed to read from config.yaml: ${yamlError(e)}")
         Map.empty[String, String]
     }
   }
 
-  // Backwards-compatible: reads from initial snapshot, then system properties
+  /** The startup snapshot of `config.yaml`, then system properties / environment variables. */
   override def getConfigOption(key: String): Option[String] =
     if (data.contains(key))
       data.get(key)
@@ -114,7 +113,7 @@ object FileAndSystemPropertyReader extends FileBackedReader {
 
   /** Parses `yaml` and checks its structure, returning the flattened key/values on success. */
   def validateYaml(yaml: String): Either[String, Map[String, String]] =
-    Try(new Yaml().load[Object](yaml)).toEither.left.map(e => s"Invalid YAML: ${e.getMessage}").flatMap {
+    Try(new Yaml().load[Object](yaml)).toEither.left.map(e => s"Invalid YAML: ${yamlError(e)}").flatMap {
       case null => Right(Map.empty[String, String])
       case root: util.Map[_, _] =>
         val map = root.asScala.map { case (k, v) => k.toString -> (v: Any) }.toMap
@@ -123,6 +122,18 @@ object FileAndSystemPropertyReader extends FileBackedReader {
         }.toLeft(flattenYaml(map))
       case _ => Left("YAML root must be a map")
     }
+
+  /** A YAML parse error without the source excerpt SnakeYAML adds to its messages: the offending line may hold an API
+    * key or password, and these messages end up in the logs, the Web UI status and HTTP responses.
+    */
+  private[configuration] def yamlError(e: Throwable): String = e match {
+    case m: MarkedYAMLException =>
+      val problem = Option(m.getProblem).orElse(Option(m.getContext)).getOrElse("syntax error")
+      Option(m.getProblemMark).orElse(Option(m.getContextMark)).fold(problem) { mark =>
+        s"$problem (line ${mark.getLine + 1}, column ${mark.getColumn + 1})"
+      }
+    case other => Option(other.getMessage).map(_.linesIterator.take(1).mkString).filter(_.nonEmpty).getOrElse(other.getClass.getSimpleName)
+  }
 
   private def isListOfMaps(value: Any): Boolean = value match {
     case list: util.List[_] => list.asScala.forall(_.isInstanceOf[util.Map[_, _]])

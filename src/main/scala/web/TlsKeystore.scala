@@ -8,6 +8,7 @@ import org.slf4j.LoggerFactory
 import java.io.File
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
+import java.nio.file.attribute.PosixFilePermissions
 import java.nio.file.{Files, Path, Paths}
 import java.util.concurrent.TimeUnit
 import scala.util.Try
@@ -53,7 +54,7 @@ object TlsKeystore {
       (Option(a.getHostName).filter(_.nonEmpty), Option(a.getHostAddress).filterNot(_.startsWith("127.")))
     }
 
-  /** Generates a self-signed RSA 2048 PKCS12 keystore at `path` unless it already exists. */
+  /** Generates a self-signed RSA 2048 PKCS12 keystore (mode 0600) at `path` unless it already exists. */
   def ensure(path: Path, password: String, hostnames: List[String] = Nil): IO[Path] =
     IO.blocking(Files.exists(path)).flatMap {
       case true  => IO.pure(path)
@@ -104,7 +105,14 @@ object TlsKeystore {
       }
       if (process.exitValue() != 0 || !Files.exists(path))
         throw new IllegalStateException(s"keytool failed (exit ${process.exitValue()}): $output")
+      restrictPermissions(path)
     } >> IO(logger.info(s"Generated self-signed HTTPS keystore at $path (SAN: ${san.mkString(", ")})"))
+
+  /** `rw-------` (0600): the keystore holds the private key. A no-op on file systems without POSIX permissions. */
+  private[web] def restrictPermissions(path: Path): Unit = {
+    Try(Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rw-------")))
+    ()
+  }
 
   /** TLS context for Ember, generating the default keystore first when needed. */
   def context(webui: WebUiConfiguration, configDir: File): IO[TLSContext[IO]] = {

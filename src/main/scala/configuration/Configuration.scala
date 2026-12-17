@@ -34,15 +34,11 @@ case class Configuration(
   /** Whether there is anything to sync to: at least one Sonarr or Radarr instance. */
   def syncReady: Boolean = sonarrInstances.nonEmpty || radarrInstances.nonEmpty
 
-  /** The first (primary) Sonarr instance, for single-instance call sites. */
+  /** The first (primary) Sonarr instance. */
   def sonarrConfiguration: Option[SonarrConfiguration] = sonarrInstances.headOption
 
-  /** The first (primary) Radarr instance, for single-instance call sites. */
+  /** The first (primary) Radarr instance. */
   def radarrConfiguration: Option[RadarrConfiguration] = radarrInstances.headOption
-
-  def sonarr: Option[SonarrConfiguration] = sonarrConfiguration
-
-  def radarr: Option[RadarrConfiguration] = radarrConfiguration
 }
 
 /** Decides which items a Sonarr/Radarr instance receives.

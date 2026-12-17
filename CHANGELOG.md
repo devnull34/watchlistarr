@@ -1,5 +1,28 @@
 # Changelog
 
+## [Unreleased]
+
+### Security
+- **Secrets no longer on the command line.** The Docker entrypoint used to turn every environment variable (API keys,
+  Plex tokens, SMTP/ntfy passwords, ...) into a `-D` argument, visible to anyone who can list processes. The
+  environment-variable table now lives in `configuration.EnvironmentVariables` and the application reads the variables
+  itself (precedence unchanged: `config.yaml`, then `-D` properties, then environment variables).
+- YAML parse errors no longer quote the offending line (which may hold an API key) in logs, the Web UI status or HTTP
+  responses; a corrupt `auth.json` is reported without quoting its content.
+- User info in URLs (`http://user:password@host`) is stripped from logged/reported URLs and from the redacted
+  configuration dump. Console and Live Logs output additionally pass through `LogSanitizer`, masking secret query
+  parameters, URL user info, Plex RSS feed ids and Telegram bot tokens.
+- The generated `watchlistarr.p12` keystore is restricted to mode `600`, like `auth.json`.
+- Email subjects are collapsed to a single line, so a CR/LF in an item title can't inject mail headers.
+- `X-Emby-Token`, `X-Gotify-Key` and `Access-Token` join the headers dropped on cross-origin redirects.
+
+### Cleanup
+- Removed dead code: `FileAndSystemPropertyReader.lastModifiedMillis`, the `Configuration.sonarr` / `radarr` aliases,
+  an unused `syncCategory` parameter, unused test locals and an unused Web UI variable. The Live Logs filter gained the
+  `DEBUG` level the API already supported.
+- Docs: environment-variable references point at the new table, `CONFIGURATION.md` describes the real base URL
+  defaults, and the template's full-sync description includes Jellyfin/Emby favorites.
+
 ## [2.0.0] - 2026-12-17
 
 ### Web UI security (setup token, CSRF, rate limiting, sessions, TLS)

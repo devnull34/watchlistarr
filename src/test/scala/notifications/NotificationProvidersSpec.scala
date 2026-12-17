@@ -195,7 +195,16 @@ class NotificationProvidersSpec extends AnyFlatSpec with Matchers {
     NotificationService.sanitize("token mysecret leaked", List("mysecret")) shouldBe "token *** leaked"
   }
 
-  "NotificationService email" should "build a UTF-8 message with STARTTLS session settings" in {
+  "NotificationService email" should "collapse CR/LF in the subject so titles can't inject mail headers" in {
+    val n   = Notification("movie_added", "Movie added: Evil\r\nBcc: victim@example.com", "body")
+    val msg = NotificationService.buildEmail(email, n)
+    msg.getSubject should not include "\n"
+    msg.getSubject should not include "\r"
+    msg.getHeader("Bcc") shouldBe null
+    NotificationService.singleLine(" a\r\nb\tc ") shouldBe "a  b c"
+  }
+
+  it should "build a UTF-8 message with STARTTLS session settings" in {
     val n   = Notification("movie_added", "Movie added: Amélie (2001)", "Sent to Radarr (main)")
     val msg = NotificationService.buildEmail(email, n)
     msg.getFrom.toList shouldBe List(new InternetAddress("watchlistarr@example.com"))

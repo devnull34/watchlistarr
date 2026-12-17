@@ -110,7 +110,7 @@ class MultiInstanceConfigSpec extends AnyFlatSpec with Matchers {
     config.radarrInstances(1).routing shouldBe InstanceRouting(List("Family", "Kids"), Nil, List("Alice"), isDefault = false)
     config.radarrInstances(1).radarrTagIds shouldBe Set(3)
     config.radarrInstances(2).routing.sources shouldBe List("jellyfin")
-    config.radarr shouldBe config.radarrInstances.headOption
+    config.radarrConfiguration shouldBe config.radarrInstances.headOption
     config.mediaServers.map(_.name) shouldBe List("jellyfin", "emby-home")
     config.notifications.enabled shouldBe true
 

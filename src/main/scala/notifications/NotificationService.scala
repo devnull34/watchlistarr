@@ -262,17 +262,22 @@ object NotificationService {
     Session.getInstance(props, auth.orNull)
   }
 
-  /** A plain-text UTF-8 email for `n`. */
+  /** A plain-text UTF-8 email for `n`. The subject is collapsed to one line: titles contain Plex/Jellyfin item names,
+    * and a CR/LF there must never start a new mail header.
+    */
   private[notifications] def buildEmail(e: EmailConfiguration, n: Notification): MimeMessage = {
     val message = new MimeMessage(mailSession(e))
     message.setFrom(new InternetAddress(e.from, true))
     message.setRecipients(Message.RecipientType.TO, e.to.map(a => new InternetAddress(a, true): jakarta.mail.Address).toArray)
-    message.setSubject(n.title, StandardCharsets.UTF_8.name())
+    message.setSubject(singleLine(n.title), StandardCharsets.UTF_8.name())
     message.setText(s"${n.message}\n\n-- \nwatchlistarr (${n.event})", StandardCharsets.UTF_8.name())
     message.setSentDate(new Date())
     message.setHeader("X-Mailer", "watchlistarr")
     message
   }
+
+  /** Replaces line breaks and other control characters with spaces. */
+  private[notifications] def singleLine(s: String): String = s.map(c => if (c.isControl) ' ' else c).trim
 
   private def post(uri: Uri): Request[IO] = Request[IO](Method.POST, uri)
 

@@ -34,8 +34,14 @@ final case class HttpError(status: Status, method: Method, uri: Uri, body: Strin
 
 object HttpClient {
 
-  private val ApiKeyHeader   = CIString("X-Api-Key")
+  private val ApiKeyHeader    = CIString("X-Api-Key")
   private val PlexTokenHeader = CIString("X-Plex-Token")
+
+  /** Dropped when a redirect leaves the original origin, in addition to `Authorization` / `Cookie` (which also carries
+    * the Jellyfin/Emby `MediaBrowser Token`).
+    */
+  private[http] val RedirectSensitiveHeaders: Set[CIString] =
+    Set(ApiKeyHeader, PlexTokenHeader, CIString("X-Emby-Token"), CIString("X-Gotify-Key"), CIString("Access-Token"))
 
   /** One long-lived client (connection pool, SSLContext, selector) for the whole application lifetime. */
   def resource: Resource[IO, HttpClient] = rawResource.map(fromClient)
@@ -84,25 +90,22 @@ object HttpClient {
     !segments.containsSlice(List("api", "v3"))
   }
 
-  /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. Redirects are followed, but the API key
-    * and Plex token headers are dropped when a redirect leaves the original host.
+  /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. Redirects are followed, but credential
+    * headers ([[RedirectSensitiveHeaders]]) are dropped when a redirect leaves the original origin.
     */
   def fromClient(client: Client[IO]): HttpClient =
     new Http4sHttpClient(
-      FollowRedirect(
-        5,
-        h => Headers.SensitiveHeaders.contains(h) || h == ApiKeyHeader || h == PlexTokenHeader
-      )(client)
+      FollowRedirect(5, h => Headers.SensitiveHeaders.contains(h) || RedirectSensitiveHeaders.contains(h))(client)
     )
 
   def isPlexHost(uri: Uri): Boolean =
     uri.host.map(_.value.toLowerCase).exists(h => h == "plex.tv" || h.endsWith(".plex.tv"))
 
-  /** Strips secrets from URIs so they can be logged/reported safely: the `X-Plex-Token` query parameter and the
-    * private feed id of Plex RSS URLs (`https://rss.plex.tv/<secret>`).
+  /** Strips secrets from URIs so they can be logged/reported safely: user info (`http://user:password@host`), the
+    * `X-Plex-Token` query parameter and the private feed id of Plex RSS URLs (`https://rss.plex.tv/<secret>`).
     */
   def redact(uri: Uri): Uri = {
-    val noToken = uri.removeQueryParam("X-Plex-Token")
+    val noToken = uri.removeQueryParam("X-Plex-Token").copy(authority = uri.authority.map(_.copy(userInfo = None)))
     if (noToken.host.exists(_.value.equalsIgnoreCase("rss.plex.tv")) && noToken.path.nonEmpty)
       noToken.withPath(Uri.Path.unsafeFromString("/REDACTED"))
     else noToken

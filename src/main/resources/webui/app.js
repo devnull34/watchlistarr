@@ -127,11 +127,8 @@
   });
 
   // ---------- tabs ----------
-  let currentTab = null;
-
   function selectTab(name) {
     if (!$('#tab-' + name)) name = 'status';
-    currentTab = name;
     $$('#tabs .tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
     $$('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== 'tab-' + name));
     if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);

@@ -213,7 +213,6 @@ class PlexUtilsSpec extends AnyFlatSpec with Matchers with PlexUtils with MockFa
 
   it should "successfully fetch a watchlist from a friend on Plex" in {
     val mockClient = mock[HttpClient]
-    val config     = createConfiguration(Set("test-token"))
     (mockClient.httpRequest _)
       .expects(
         Method.POST,
@@ -241,7 +240,6 @@ class PlexUtilsSpec extends AnyFlatSpec with Matchers with PlexUtils with MockFa
 
   it should "successfully fetch multiple watchlist pages from a friend on Plex" in {
     val mockClient = mock[HttpClient]
-    val config     = createConfiguration(Set("test-token"))
     (mockClient.httpRequest _)
       .expects(
         Method.POST,
