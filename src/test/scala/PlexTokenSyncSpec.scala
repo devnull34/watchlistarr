@@ -16,7 +16,7 @@ import scala.io.Source
 
 class PlexTokenSyncSpec extends AnyFlatSpec with Matchers with MockFactory with BeforeAndAfterEach {
 
-  override def beforeEach(): Unit = PlexTokenSync.clearMetadataCache()
+  override def beforeEach(): Unit = PlexTokenSync.clearCaches()
 
   private val radarrMovies = Uri.unsafeFromString("https://localhost:7878/api/v3/movie")
   private val radarrTags   = Uri.unsafeFromString("https://localhost:7878/api/v3/tag")

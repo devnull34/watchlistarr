@@ -137,7 +137,56 @@ case class NotificationConfiguration(
     onMovieAdded: Boolean = true,
     onSeriesAdded: Boolean = true,
     onError: Boolean = true,
-    onTokenExpired: Boolean = true
+    onTokenExpired: Boolean = true,
+    ntfyToken: Option[String] = None,
+    ntfyUsername: Option[String] = None,
+    ntfyPassword: Option[String] = None,
+    telegram: Option[TelegramConfiguration] = None,
+    pushover: Option[PushoverConfiguration] = None,
+    pushbullet: Option[PushbulletConfiguration] = None,
+    email: Option[EmailConfiguration] = None
+) {
+
+  /** Every configured secret value, masked out of delivery error messages. */
+  def secrets: List[String] =
+    (List(discordWebhookUrl, slackWebhookUrl, webhookUrl, ntfyUrl, ntfyToken, ntfyPassword, gotifyUrl, gotifyToken).flatten ++
+      telegram.toList.flatMap(t => List(t.botToken, t.chatId)) ++
+      pushover.toList.flatMap(p => List(p.appToken, p.userKey)) ++
+      pushbullet.toList.map(_.accessToken) ++
+      email.toList.flatMap(_.password.toList)).filter(_.length >= 4)
+}
+
+/** Telegram Bot API (`sendMessage`). */
+case class TelegramConfiguration(botToken: String, chatId: String, disableNotification: Boolean = false)
+
+/** Pushover (`/1/messages.json`). `priority` ranges from -2 to 2. */
+case class PushoverConfiguration(
+    appToken: String,
+    userKey: String,
+    priority: Option[Int] = None,
+    sound: Option[String] = None,
+    device: Option[String] = None
+)
+
+/** Pushbullet note pushes, to all devices, one device (`deviceIden`) or a channel (`channelTag`). */
+case class PushbulletConfiguration(accessToken: String, channelTag: Option[String] = None, deviceIden: Option[String] = None)
+
+/** SMTP email.
+  *
+  * @param tls
+  *   implicit TLS (SMTPS, usually port 465)
+  * @param starttls
+  *   upgrade a plain connection with STARTTLS (usually port 587); required once enabled
+  */
+case class EmailConfiguration(
+    host: String,
+    port: Int = 587,
+    tls: Boolean = false,
+    starttls: Boolean = true,
+    username: Option[String] = None,
+    password: Option[String] = None,
+    from: String,
+    to: List[String]
 )
 
 /** A Jellyfin or Emby server.
@@ -182,7 +231,10 @@ case class PlexConfiguration(
   * `/api` routes only when `enabled`.
   *
   * @param tlsKeystorePath
-  *   PKCS12 keystore for HTTPS. When unset or missing, a self-signed keystore is generated (`config/watchlistarr.p12`)
+  *   PKCS12 keystore for HTTPS. When unset, a self-signed keystore is generated (`config/watchlistarr.p12`); a configured
+  *   path that does not exist is an error
+  * @param tlsHostnames
+  *   extra DNS names / IP addresses for the generated self-signed certificate
   */
 case class WebUiConfiguration(
     enabled: Boolean = false,
@@ -191,5 +243,6 @@ case class WebUiConfiguration(
     httpsEnabled: Boolean = false,
     httpsPort: Int = 9443,
     tlsKeystorePath: Option[String] = None,
-    tlsKeystorePassword: Option[String] = None
+    tlsKeystorePassword: Option[String] = None,
+    tlsHostnames: List[String] = Nil
 )

@@ -10,11 +10,12 @@ import org.http4s.client.Client
 import org.http4s.{HttpApp, Response, Status}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.typelevel.ci.CIString
 
-/** A captured request: host, path, query string, `Title` header and body. */
-private final case class Captured(host: String, path: String, query: String, title: Option[String], body: String) {
-  def json: Json = parse(body).fold(e => throw e, identity)
+/** A captured request: host, path, query string, headers (lower-case names) and body. */
+private final case class Captured(host: String, path: String, query: String, headers: Map[String, String], body: String) {
+  def json: Json                    = parse(body).fold(e => throw e, identity)
+  def title: Option[String]         = header("Title")
+  def header(name: String): Option[String] = headers.get(name.toLowerCase)
 }
 
 class NotificationServiceSpec extends AnyFlatSpec with Matchers {
@@ -27,7 +28,7 @@ class NotificationServiceSpec extends AnyFlatSpec with Matchers {
           req.uri.host.map(_.value).getOrElse(""),
           req.uri.path.renderString,
           req.uri.query.renderString,
-          req.headers.get(CIString("Title")).map(_.head.value),
+          req.headers.headers.map(h => h.name.toString.toLowerCase -> h.value).toMap,
           body
         )
         ref.update(_ :+ c).as(Response[IO](status))
@@ -69,13 +70,16 @@ class NotificationServiceSpec extends AnyFlatSpec with Matchers {
     hook.downField("data").get[List[String]]("users") shouldBe Right(List("alice"))
 
     val ntfy = byHost("ntfy.test")
-    ntfy.path shouldBe "/movies"
-    ntfy.title shouldBe Some("Movie added: Dune (2021)")
-    ntfy.body should include("requested by alice")
+    ntfy.path shouldBe ""
+    ntfy.title shouldBe None
+    ntfy.json.hcursor.get[String]("topic") shouldBe Right("movies")
+    ntfy.json.hcursor.get[String]("title") shouldBe Right("Movie added: Dune (2021)")
+    ntfy.json.hcursor.get[String]("message").toOption.get should include("requested by alice")
 
     val gotify = byHost("gotify.test")
     gotify.path shouldBe "/message"
-    gotify.query shouldBe "token=tok123"
+    gotify.query shouldBe ""
+    gotify.header("X-Gotify-Key") shouldBe Some("tok123")
     gotify.json.hcursor.get[String]("title") shouldBe Right("Movie added: Dune (2021)")
     gotify.json.hcursor.get[Int]("priority") shouldBe Right(5)
   }
@@ -123,6 +127,8 @@ class NotificationServiceSpec extends AnyFlatSpec with Matchers {
     val (client, ref) = recordingClient()
     val cfg           = NotificationConfiguration(enabled = true, ntfyUrl = Some("https://ntfy.test/alerts"))
     new NotificationService(cfg, client).sendTest(Some("ntfy")).unsafeRunSync()
-    ref.get.unsafeRunSync().map(_.path) shouldBe List("/alerts")
+    val sent = ref.get.unsafeRunSync()
+    sent.map(_.path) shouldBe List("/")
+    sent.head.json.hcursor.get[String]("topic") shouldBe Right("alerts")
   }
 }

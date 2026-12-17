@@ -1,13 +1,13 @@
 package http
 
 import cats.effect.{IO, Resource}
+import org.http4s.circe._
 import com.github.blemale.scaffeine.{Cache, Scaffeine}
 import io.circe.Json
-import org.http4s.circe._
 import org.http4s.client.Client
 import org.http4s.client.middleware.FollowRedirect
 import org.http4s.ember.client.EmberClientBuilder
-import org.http4s.{Header, Headers, Method, Request, Status, Uri}
+import org.http4s.{Header, Headers, Method, Request, Response, Status, Uri}
 import org.slf4j.LoggerFactory
 import org.typelevel.ci.CIString
 
@@ -40,8 +40,49 @@ object HttpClient {
   /** One long-lived client (connection pool, SSLContext, selector) for the whole application lifetime. */
   def resource: Resource[IO, HttpClient] = rawResource.map(fromClient)
 
-  /** The underlying http4s client, for callers that need raw responses (notifications, Jellyfin/Emby). */
-  def rawResource: Resource[IO, Client[IO]] = EmberClientBuilder.default[IO].build
+  /** Whole-request timeout (connect + headers + body) and idle connection timeout of the shared Ember client. */
+  val RequestTimeout: FiniteDuration = 60.seconds
+  val IdleTimeout: FiniteDuration    = 30.seconds
+
+  /** Largest JSON response read into memory (large Sonarr/Radarr libraries stay far below this). */
+  val MaxResponseBytes: Int = 64 * 1024 * 1024
+
+  /** The underlying http4s client, for callers that need raw responses (notifications, Jellyfin/Emby). A small pool:
+    * every caller is sequential or bounded.
+    */
+  def rawResource: Resource[IO, Client[IO]] =
+    EmberClientBuilder
+      .default[IO]
+      .withTimeout(RequestTimeout)
+      .withIdleConnectionTime(IdleTimeout)
+      .withMaxTotal(32)
+      .withMaxPerKey(_ => 8)
+      .withMaxResponseHeaderSize(64 * 1024)
+      .build
+
+  /** Sonarr/Radarr list endpoints whose (large) responses are parsed with [[ProjectingJsonParser]], keeping only the
+    * fields used for matching, and never cached.
+    */
+  private[http] val LibraryProjections: Map[String, Set[String]] = {
+    val fields = Set("title", "movieTitle", "imdbId", "tmdbId", "tvdbId", "year", "status")
+    List("series", "movie", "importlistexclusion", "exclusions").map(_ -> fields).toMap
+  }
+
+  /** The projection for a Sonarr/Radarr library URL (`.../api/v3/<endpoint>` without a query), if any. */
+  private[http] def libraryProjection(method: Method, uri: Uri): Option[Set[String]] =
+    if (method != Method.GET || uri.query.nonEmpty) None
+    else {
+      val segments = uri.path.segments.map(_.decoded())
+      segments.lastOption.flatMap(LibraryProjections.get).filter { _ =>
+        segments.length >= 3 && segments(segments.length - 3) == "api" && segments(segments.length - 2) == "v3"
+      }
+    }
+
+  /** Sonarr/Radarr API responses are never cached: they are either large (libraries) or must be fresh (probes). */
+  private[http] def isCacheable(uri: Uri): Boolean = {
+    val segments = uri.path.segments.map(_.decoded())
+    !segments.containsSlice(List("api", "v3"))
+  }
 
   /** Wraps an existing http4s client, e.g. `Client.fromHttpApp(...)` in tests. Redirects are followed, but the API key
     * and Plex token headers are dropped when a redirect leaves the original host.
@@ -77,10 +118,10 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
 
   private val MaxErrorBody = 2000
 
-  // Short-lived, small cache that de-duplicates identical GETs issued by concurrent syncs. Only successful GETs are
-  // cached, bounded by size and TTL.
+  // Short-lived, small cache that de-duplicates identical GETs (e.g. the same Plex RSS feed or metadata within one cycle).
+  // Only successful, small GETs are cached, bounded by size and TTL; Sonarr/Radarr responses are excluded.
   private val getCache: Cache[(Uri, Option[String]), Json] =
-    Scaffeine().expireAfterWrite(5.seconds).maximumSize(32).build[(Uri, Option[String]), Json]()
+    Scaffeine().expireAfterWrite(5.seconds).maximumSize(16).build[(Uri, Option[String]), Json]()
 
   override def httpRequest(
       method: Method,
@@ -88,7 +129,7 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
       apiKey: Option[String],
       payload: Option[Json]
   ): IO[Either[Throwable, Json]] =
-    if (method == Method.GET && payload.isEmpty) {
+    if (method == Method.GET && payload.isEmpty && HttpClient.isCacheable(url)) {
       val key = (url, apiKey)
       IO(getCache.getIfPresent(key)).flatMap {
         case Some(json) => IO.pure(Right(json))
@@ -120,7 +161,7 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
       client
         .run(request)
         .use { response =>
-          if (response.status.isSuccess) response.as[Json]
+          if (response.status.isSuccess) readJson(response, HttpClient.libraryProjection(method, url))
           else
             response.bodyText.compile.string
               .handleError(_ => "")
@@ -132,4 +173,17 @@ private final class Http4sHttpClient(client: Client[IO]) extends HttpClient {
           case Right(_)  => IO(logger.debug(s"HTTP $method $safeUri succeeded"))
         }
   }
+
+  /** Reads at most [[HttpClient.MaxResponseBytes]] and parses them, projected for library endpoints. An empty body is
+    * an empty JSON object.
+    */
+  private def readJson(response: Response[IO], projection: Option[Set[String]]): IO[Json] =
+    response.body.take(HttpClient.MaxResponseBytes.toLong + 1).compile.to(Array).flatMap { bytes =>
+      if (bytes.length > HttpClient.MaxResponseBytes)
+        IO.raiseError(new IllegalStateException(s"Response larger than ${HttpClient.MaxResponseBytes / (1024 * 1024)} MB"))
+      else if (bytes.forall(b => Character.isWhitespace(b.toInt))) IO.pure(Json.obj())
+      else
+        IO.fromTry(projection.fold(ProjectingJsonParser.parseAll(bytes))(ProjectingJsonParser.parse(bytes, _)))
+          .adaptError { case e => new IllegalStateException(s"Invalid JSON response: ${e.getMessage}", e) }
+    }
 }

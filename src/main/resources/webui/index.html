@@ -17,6 +17,8 @@
       <img src="/icon.png" alt="" class="auth-icon">
       <h1>watchlistarr</h1>
       <p class="muted">Create the administrator account. Credentials are stored hashed in <code>config/auth.json</code>.</p>
+      <label>Setup token<input name="setupToken" type="text" autocomplete="off" required class="mono" placeholder="XXXX-XXXX-XXXX-XXXX"></label>
+      <p class="hint">The one-time setup token is printed in the watchlistarr logs at startup (<code>docker logs watchlistarr</code>), or is the value of <code>WEBUI_SETUP_TOKEN</code>.</p>
       <label>Username<input name="username" type="text" autocomplete="username" required maxlength="64"></label>
       <label>Password<input name="password" type="password" autocomplete="new-password" required minlength="6"></label>
       <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" required minlength="6"></label>
@@ -53,6 +55,12 @@
         <div class="banner hidden" id="status-banner"></div>
         <div class="toolbar">
           <button id="sync-now" class="btn primary">Sync Now</button>
+          <select id="test-channel" aria-label="Notification channel">
+            <option value="">All channels</option>
+            <option value="discord">Discord</option><option value="slack">Slack</option><option value="webhook">Webhook</option>
+            <option value="ntfy">ntfy</option><option value="gotify">Gotify</option><option value="telegram">Telegram</option>
+            <option value="pushover">Pushover</option><option value="pushbullet">Pushbullet</option><option value="email">Email</option>
+          </select>
           <button id="test-notifications" class="btn">Test Notifications</button>
         </div>
         <div class="grid" id="status-grid"></div>
@@ -80,6 +88,12 @@
           <div class="banner hidden" data-banner></div>
           <button type="submit" class="btn">Change password</button>
         </form>
+        <div class="card" id="sessions-card">
+          <h2>Sessions</h2>
+          <p class="hint">Signs out every browser and copied session cookie, except this one.</p>
+          <div class="banner hidden" id="revoke-banner"></div>
+          <button type="button" id="revoke-all" class="btn danger">Sign out everywhere</button>
+        </div>
       </section>
 
       <section id="tab-logs" class="tab-panel hidden">

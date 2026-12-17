@@ -20,7 +20,8 @@
   }
 
   async function api(method, path, body) {
-    const opts = { method, credentials: 'same-origin', headers: {} };
+    // X-Requested-With is required on every state-changing /api request (CSRF protection)
+    const opts = { method, credentials: 'same-origin', headers: { 'X-Requested-With': 'XMLHttpRequest' } };
     if (body !== undefined) {
       opts.headers['Content-Type'] = 'application/json';
       opts.body = JSON.stringify(body);
@@ -85,7 +86,7 @@
     e.preventDefault();
     const f = e.target, b = $('[data-banner]', f);
     if (f.password.value !== f.confirm.value) return banner(b, 'error', 'Passwords do not match');
-    const r = await api('POST', '/api/auth/setup', { username: f.username.value, password: f.password.value });
+    const r = await api('POST', '/api/auth/setup', { setupToken: f.setupToken.value.trim(), username: f.username.value, password: f.password.value });
     if (!r.ok) return banner(b, 'error', r.data.error || 'Setup failed');
     f.reset();
     boot();
@@ -95,7 +96,7 @@
     e.preventDefault();
     const f = e.target, b = $('[data-banner]', f);
     const r = await api('POST', '/api/auth/login', { username: f.username.value, password: f.password.value });
-    if (!r.ok) return banner(b, 'error', r.data.error || 'Login failed');
+    if (!r.ok) return banner(b, 'error', r.data.error || (r.status === 429 ? 'Too many attempts, try again later' : 'Login failed'));
     f.reset();
     banner(b);
     boot();
@@ -115,6 +116,14 @@
     if (!r.ok) return banner(b, 'error', r.data.error || 'Unable to change the password');
     f.reset();
     banner(b, 'ok', 'Password changed. Other sessions have been signed out.');
+  });
+
+  $('#revoke-all').addEventListener('click', async e => {
+    if (!confirm('Sign out every other session?')) return;
+    e.target.disabled = true;
+    const r = await api('POST', '/api/auth/revoke-all');
+    e.target.disabled = false;
+    banner($('#revoke-banner'), r.ok ? 'ok' : 'error', r.ok ? 'All other sessions have been signed out.' : (r.data.error || 'Request failed'));
   });
 
   // ---------- tabs ----------
@@ -178,7 +187,8 @@
 
   $('#test-notifications').addEventListener('click', async e => {
     e.target.disabled = true;
-    const r = await api('POST', '/api/notifications/test', {});
+    const channel = $('#test-channel').value;
+    const r = await api('POST', '/api/notifications/test', channel ? { channel } : {});
     e.target.disabled = false;
     const box = $('#notify-results'), list = $('#notify-list');
     box.classList.remove('hidden');
@@ -327,6 +337,16 @@
   function renderSettings() {
     const form = $('#settings-form');
     const p = doc.plex, n = doc.notifications, w = doc.webui;
+    n.telegram = n.telegram || { botToken: '', chatId: '', disableNotification: false };
+    n.pushover = n.pushover || { appToken: '', userKey: '', priority: '', sound: '', device: '' };
+    n.pushbullet = n.pushbullet || { accessToken: '', channelTag: '', deviceIden: '' };
+    n.email = n.email || { host: '', port: 0, tls: false, starttls: true, username: '', password: '', from: '', to: [] };
+    w.tlsHostnames = w.tlsHostnames || [];
+    const em = n.email;
+    // SMTP security as one choice, mapped onto the tls / starttls flags
+    const security = { mode: em.tls ? 'tls' : (em.starttls ? 'starttls' : 'none') };
+    const securitySelect = select(security, 'mode', 'Security', [['starttls', 'STARTTLS (port 587)'], ['tls', 'TLS / SMTPS (port 465)'], ['none', 'None (plain)']]);
+    $('select', securitySelect).addEventListener('change', () => { em.tls = security.mode === 'tls'; em.starttls = security.mode === 'starttls'; });
     form.replaceChildren(
       card('Plex', [
         row('row2', [
@@ -352,16 +372,46 @@
           text(n, 'slackWebhookUrl', 'Slack webhook URL', { secret: true, mono: true }),
           text(n, 'webhookUrl', 'Generic JSON webhook URL', { secret: true, mono: true })
         ]),
+        el('div', { class: 'subhead', text: 'ntfy (access token, or username + password, for protected servers)' }),
         row('row3', [
           text(n, 'ntfyUrl', 'ntfy server or topic URL', { placeholder: 'https://ntfy.sh', mono: true }),
           text(n, 'ntfyTopic', 'ntfy topic'),
-          el('div')
+          text(n, 'ntfyToken', 'ntfy access token', { secret: true, mono: true })
         ]),
+        row('row3', [text(n, 'ntfyUsername', 'ntfy username'), text(n, 'ntfyPassword', 'ntfy password', { secret: true }), el('div')]),
+        el('div', { class: 'subhead', text: 'Gotify' }),
         row('row3', [
           text(n, 'gotifyUrl', 'Gotify URL', { mono: true }),
           text(n, 'gotifyToken', 'Gotify app token', { secret: true, mono: true }),
           el('div')
         ]),
+        el('div', { class: 'subhead', text: 'Telegram' }),
+        row('row3', [
+          text(n.telegram, 'botToken', 'Bot token', { secret: true, mono: true, placeholder: '123456:ABC-DEF...' }),
+          text(n.telegram, 'chatId', 'Chat ID', { mono: true, placeholder: '123456789 or @channel' }),
+          el('div', { class: 'checks' }, [check(n.telegram, 'disableNotification', 'Send silently')])
+        ]),
+        el('div', { class: 'subhead', text: 'Pushover' }),
+        row('row3', [
+          text(n.pushover, 'appToken', 'Application token', { secret: true, mono: true }),
+          text(n.pushover, 'userKey', 'User / group key', { secret: true, mono: true }),
+          select(n.pushover, 'priority', 'Priority', [['', 'default'], ['-2', '-2 (lowest)'], ['-1', '-1 (low)'], ['0', '0 (normal)'], ['1', '1 (high)'], ['2', '2 (emergency)']])
+        ]),
+        row('row3', [text(n.pushover, 'sound', 'Sound', { placeholder: 'default' }), text(n.pushover, 'device', 'Device', { placeholder: 'all devices' }), el('div')]),
+        el('div', { class: 'subhead', text: 'Pushbullet' }),
+        row('row3', [
+          text(n.pushbullet, 'accessToken', 'Access token', { secret: true, mono: true }),
+          text(n.pushbullet, 'channelTag', 'Channel tag', { placeholder: 'optional' }),
+          text(n.pushbullet, 'deviceIden', 'Device iden', { placeholder: 'all devices', mono: true })
+        ]),
+        el('div', { class: 'subhead', text: 'Email (SMTP)' }),
+        row('row3', [
+          text(em, 'host', 'SMTP host', { placeholder: 'smtp.example.com', mono: true }),
+          text(em, 'port', 'Port (0 = default for security)', { type: 'number' }),
+          securitySelect
+        ]),
+        row('row3', [text(em, 'username', 'Username', { placeholder: 'optional' }), text(em, 'password', 'Password', { secret: true }), el('div')]),
+        row('row2', [text(em, 'from', 'From', { placeholder: 'watchlistarr@example.com' }), list(em, 'to', 'To', 'comma separated addresses')]),
         el('div', { class: 'subhead', text: 'Events' }),
         el('div', { class: 'checks' }, [
           check(n, 'onMovieAdded', 'Movie added'), check(n, 'onSeriesAdded', 'Series added'),
@@ -376,6 +426,7 @@
           text(w, 'tlsKeystorePath', 'PKCS12 keystore path', { placeholder: 'auto-generated self-signed config/watchlistarr.p12', mono: true }),
           text(w, 'tlsKeystorePassword', 'Keystore password', { secret: true })
         ]),
+        row('row2', [list(w, 'tlsHostnames', 'Extra certificate host names / IPs', 'e.g. watchlistarr.home.arpa, 192.168.1.10'), el('div')]),
         el('div', { class: 'subhead', text: 'Logging' }),
         row('row2', [
           select(doc.log, 'level', 'Log level (applied immediately)', [['', 'default (INFO)'], ['DEBUG', 'DEBUG'], ['INFO', 'INFO'], ['WARN', 'WARN'], ['ERROR', 'ERROR']]),

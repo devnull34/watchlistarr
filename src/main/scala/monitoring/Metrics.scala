@@ -4,6 +4,8 @@ import cats.effect.{IO, Ref}
 import io.circe.Json
 import io.circe.syntax._
 
+import scala.concurrent.duration.FiniteDuration
+
 case class MetricsSnapshot(
   itemsSynced: Map[String, Long] = Map.empty,
   itemsSkipped: Map[String, Long] = Map.empty,
@@ -11,7 +13,8 @@ case class MetricsSnapshot(
   lastSyncTimestampSeconds: Long = 0L,
   plexTokenValid: Boolean = true,
   syncCycles: Map[(String, String), Long] = Map.empty,
-  startTimeMillis: Long = System.currentTimeMillis()
+  startTimeMillis: Long = System.currentTimeMillis(),
+  lastActivityMillis: Long = System.currentTimeMillis()
 )
 
 class Metrics(private val ref: Ref[IO, MetricsSnapshot]) {
@@ -44,9 +47,13 @@ class Metrics(private val ref: Ref[IO, MetricsSnapshot]) {
         else snap.lastSyncTimestampSeconds
       snap.copy(
         syncCycles = updatedCycles,
-        lastSyncTimestampSeconds = updatedTimestamp
+        lastSyncTimestampSeconds = updatedTimestamp,
+        lastActivityMillis = System.currentTimeMillis()
       )
     }
+
+  /** Restarts the liveness clock, e.g. when a configuration becomes ready to sync. */
+  def markAlive: IO[Unit] = ref.update(_.copy(lastActivityMillis = System.currentTimeMillis()))
 
   def snapshot: IO[MetricsSnapshot] = ref.get
 
@@ -94,19 +101,27 @@ class Metrics(private val ref: Ref[IO, MetricsSnapshot]) {
     sb.result()
   }
 
+  /** Liveness and status. Returns `(alive, json)`: `alive` is false only when sync cycles are expected (`staleAfter`
+    * given) and none finished (successfully or not) for longer than `staleAfter`. Rejected Plex tokens are reported as
+    * `"status":"degraded"` but stay alive, since restarting the container can't fix them.
+    */
   def healthJson(
     version: String,
     sonarrEnabled: Boolean,
-    radarrEnabled: Boolean
+    radarrEnabled: Boolean,
+    staleAfter: Option[FiniteDuration] = None
   ): IO[(Boolean, Json)] = snapshot.map { snap =>
-    val status = if (snap.plexTokenValid) "ok" else "degraded"
-    val uptimeSeconds = (System.currentTimeMillis() - snap.startTimeMillis) / 1000L
+    val now           = System.currentTimeMillis()
+    val stale         = staleAfter.exists(limit => now - snap.lastActivityMillis > limit.toMillis)
+    val status        = if (stale) "stale" else if (snap.plexTokenValid) "ok" else "degraded"
+    val uptimeSeconds = (now - snap.startTimeMillis) / 1000L
 
     val json = Json.obj(
       "status" -> status.asJson,
       "version" -> version.asJson,
       "plexTokenValid" -> snap.plexTokenValid.asJson,
       "lastSyncTimestamp" -> snap.lastSyncTimestampSeconds.asJson,
+      "lastCycleTimestamp" -> (snap.lastActivityMillis / 1000L).asJson,
       "uptimeSeconds" -> uptimeSeconds.asJson,
       "sonarrEnabled" -> sonarrEnabled.asJson,
       "radarrEnabled" -> radarrEnabled.asJson,
@@ -114,7 +129,7 @@ class Metrics(private val ref: Ref[IO, MetricsSnapshot]) {
       "itemsSkipped" -> snap.itemsSkipped.asJson,
       "arrApiErrors" -> snap.arrApiErrors.asJson
     )
-    (snap.plexTokenValid, json)
+    (!stale, json)
   }
 
   private def escapeLabel(s: String): String =

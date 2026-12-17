@@ -4,7 +4,10 @@ import cats.effect.IO
 import org.http4s.circe._
 import org.http4s.dsl.io._
 import org.http4s.headers.`Content-Type`
+import cats.syntax.all._
 import org.http4s.{HttpRoutes, MediaType}
+
+import scala.concurrent.duration.FiniteDuration
 
 /** Unauthenticated `/metrics` (Prometheus) and `/healthz` (Docker HEALTHCHECK) routes. */
 object MetricsServer {
@@ -19,13 +22,27 @@ object MetricsServer {
   /** @param enabled
     *   whether Sonarr and Radarr are configured, read per request so hot-reloaded configuration is reflected
     */
-  def dynamicRoutes(metrics: Metrics, version: String, enabled: IO[(Boolean, Boolean)]): HttpRoutes[IO] =
+  /** @param metricsEnabled
+    *   `metrics.enabled`; `/metrics` answers 404 when false
+    * @param staleAfter
+    *   when sync cycles are expected, how old the last one may get before `/healthz` reports 503
+    */
+  def dynamicRoutes(
+      metrics: Metrics,
+      version: String,
+      enabled: IO[(Boolean, Boolean)],
+      metricsEnabled: IO[Boolean] = IO.pure(true),
+      staleAfter: IO[Option[FiniteDuration]] = IO.pure(None)
+  ): HttpRoutes[IO] =
     HttpRoutes.of[IO] {
       case GET -> Root / "metrics" =>
-        metrics.renderPrometheus.flatMap(body => Ok(body, `Content-Type`(MediaType.text.plain)))
+        metricsEnabled.ifM(
+          metrics.renderPrometheus.flatMap(body => Ok(body, `Content-Type`(MediaType.text.plain))),
+          NotFound()
+        )
       case GET -> Root / "healthz" =>
-        enabled.flatMap { case (sonarr, radarr) =>
-          metrics.healthJson(version, sonarr, radarr).flatMap { case (healthy, json) =>
+        (enabled, staleAfter).flatMapN { case ((sonarr, radarr), stale) =>
+          metrics.healthJson(version, sonarr, radarr, stale).flatMap { case (healthy, json) =>
             if (healthy) Ok(json) else ServiceUnavailable(json)
           }
         }

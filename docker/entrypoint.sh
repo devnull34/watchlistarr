@@ -1,11 +1,12 @@
 #!/bin/bash
 # Maps container environment variables to -D system properties for watchlistarr.
 
-# Container-aware JVM defaults. The sbt-native-packager launcher reads $JAVA_OPTS from the environment.
-# (Previously "-Xmx100m" was appended after the app args, where the launcher treated it as an application
-# argument and silently ignored it, leaving the heap unbounded relative to the container limit.)
-# User-supplied JAVA_OPTS come last so they override these defaults (e.g. JAVA_OPTS="-XX:MaxRAMPercentage=50").
-export JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -XX:+UseG1GC -XX:+UseStringDeduplication -XX:+ExitOnOutOfMemoryError ${JAVA_OPTS:-}"
+# Lean JVM defaults for this small, mostly idle service (the JVM reads JAVA_TOOL_OPTIONS itself). Without a cap the heap
+# could grow to a share of the host's RAM when no container memory limit is set. Set JAVA_TOOL_OPTIONS to replace them;
+# JAVA_OPTS (read by the sbt-native-packager launcher) is still passed through and wins for options given in both.
+if [ -z "${JAVA_TOOL_OPTIONS:-}" ]; then
+  export JAVA_TOOL_OPTIONS="-Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m -XX:+UseSerialGC -XX:+ExitOnOutOfMemoryError"
+fi
 
 CMD=("/app/bin/watchlistarr")
 
@@ -51,6 +52,28 @@ MAPPINGS=(
   NTFY_TOPIC=notifications.ntfyTopic
   GOTIFY_URL=notifications.gotifyUrl
   GOTIFY_TOKEN=notifications.gotifyToken
+  NTFY_TOKEN=notifications.ntfyToken
+  NTFY_USERNAME=notifications.ntfyUsername
+  NTFY_PASSWORD=notifications.ntfyPassword
+  TELEGRAM_BOT_TOKEN=notifications.telegram.botToken
+  TELEGRAM_CHAT_ID=notifications.telegram.chatId
+  TELEGRAM_DISABLE_NOTIFICATION=notifications.telegram.disableNotification
+  PUSHOVER_APP_TOKEN=notifications.pushover.appToken
+  PUSHOVER_USER_KEY=notifications.pushover.userKey
+  PUSHOVER_PRIORITY=notifications.pushover.priority
+  PUSHOVER_SOUND=notifications.pushover.sound
+  PUSHOVER_DEVICE=notifications.pushover.device
+  PUSHBULLET_ACCESS_TOKEN=notifications.pushbullet.accessToken
+  PUSHBULLET_CHANNEL_TAG=notifications.pushbullet.channelTag
+  PUSHBULLET_DEVICE_IDEN=notifications.pushbullet.deviceIden
+  SMTP_HOST=notifications.email.host
+  SMTP_PORT=notifications.email.port
+  SMTP_TLS=notifications.email.tls
+  SMTP_STARTTLS=notifications.email.starttls
+  SMTP_USERNAME=notifications.email.username
+  SMTP_PASSWORD=notifications.email.password
+  EMAIL_FROM=notifications.email.from
+  EMAIL_TO=notifications.email.to
   NOTIFY_ON_MOVIE_ADDED=notifications.onMovieAdded
   NOTIFY_ON_SERIES_ADDED=notifications.onSeriesAdded
   NOTIFY_ON_ERROR=notifications.onError
@@ -68,6 +91,7 @@ MAPPINGS=(
   WEBUI_HTTPS_PORT=webui.httpsPort
   WEBUI_TLS_KEYSTORE_PATH=webui.tlsKeystorePath
   WEBUI_TLS_KEYSTORE_PASSWORD=webui.tlsKeystorePassword
+  WEBUI_TLS_HOSTNAMES=webui.tlsHostnames
 )
 
 for mapping in "${MAPPINGS[@]}"; do
@@ -76,5 +100,13 @@ for mapping in "${MAPPINGS[@]}"; do
     CMD+=("-D${mapping#*=}=${!env_name}")
   fi
 done
+
+# Optional PUID/PGID: run as that user (files written to /app/config then belong to it) instead of root.
+if [ -n "${PUID:-}" ] && [ "$(id -u)" = "0" ]; then
+  PGID="${PGID:-$PUID}"
+  mkdir -p /app/config
+  chown -R "${PUID}:${PGID}" /app/config
+  exec su-exec "${PUID}:${PGID}" "${CMD[@]}" "$@"
+fi
 
 exec "${CMD[@]}" "$@"

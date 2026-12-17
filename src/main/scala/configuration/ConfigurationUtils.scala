@@ -1,6 +1,6 @@
 package configuration
 
-import cats.effect.IO
+import cats.effect.{IO, Ref}
 import cats.syntax.all._
 import http.{ArrClient, HttpClient, HttpError}
 import io.circe.generic.auto._
@@ -27,20 +27,51 @@ object ConfigurationUtils {
 
   val DefaultFullSyncInterval: FiniteDuration = 19.minutes
 
+  val DefaultRefreshInterval: FiniteDuration = 120.seconds
+  val MinRefreshInterval: FiniteDuration     = 10.seconds
+
+  /** Results of earlier probes, so a reload re-probes only the instances whose settings changed and keeps the Plex RSS
+    * URLs while the tokens are unchanged. Instance keys hold every raw setting of the instance (including its name).
+    */
+  final case class ProbeCache(
+      sonarr: Map[List[Option[String]], SonarrConfiguration] = Map.empty,
+      radarr: Map[List[Option[String]], RadarrConfiguration] = Map.empty,
+      rss: Map[List[String], Set[Uri]] = Map.empty
+  )
+
+  /** @param probeCache
+    *   when given, instances and RSS feeds whose settings are unchanged since the last successful `create` are reused
+    *   instead of being probed again, and the cache is replaced with this result on success
+    */
   def create(
       configReader: ConfigurationReader,
       client: HttpClient,
-      startupRetryDelays: List[FiniteDuration] = DefaultStartupRetryDelays
+      startupRetryDelays: List[FiniteDuration] = DefaultStartupRetryDelays,
+      probeCache: Option[Ref[IO, ProbeCache]] = None
   ): IO[Configuration] = {
     val opt                        = optReader(configReader)
     def bool(key: String): Boolean = opt(key).flatMap(_.toBooleanOption).getOrElse(false)
 
-    val sonarrTargets = instanceTargets(opt)(Keys.sonarrPrefix, Keys.sonarrInstancesPrefix)
-    val radarrTargets = instanceTargets(opt)(Keys.radarrPrefix, Keys.radarrInstancesPrefix)
+    val fileKeys      = fileKeysOf(configReader)
+    val sonarrTargets = instanceTargets(opt, fileKeys)(Keys.sonarrPrefix, Keys.sonarrInstancesPrefix)
+    val radarrTargets = instanceTargets(opt, fileKeys)(Keys.radarrPrefix, Keys.radarrInstancesPrefix)
     val webui         = parseWebUi(configReader)
     val noTargets     = sonarrTargets.isEmpty && radarrTargets.isEmpty
 
+    def signature(t: InstanceTarget): List[Option[String]] = Some(t.name) :: Keys.Instance.all.map(s => opt(t.key(s)))
+
+    def reuse[A](cached: Map[List[Option[String]], A], t: InstanceTarget)(probe: InstanceTarget => IO[A]): IO[(List[Option[String]], A)] =
+      if (probeCache.isEmpty) probe(t).map(Nil -> _)
+      else {
+        val sig = signature(t)
+        cached.get(sig) match {
+          case Some(c) => IO(logger.debug(s"Settings of instance '${t.name}' are unchanged, not probing it again")).as(sig -> c)
+          case None    => probe(t).map(sig -> _)
+        }
+      }
+
     val config = for {
+      cache <- probeCache.traverse(_.get).map(_.getOrElse(ProbeCache()))
       _ <- IO.raiseError(
         new IllegalArgumentException(
           "Neither a Sonarr nor a Radarr API key is configured, at least one of them is required"
@@ -49,20 +80,26 @@ object ConfigurationUtils {
       _ <- IO(
         logger.warn("Neither a Sonarr nor a Radarr API key is configured yet, finish the setup in the Web UI. Sync is paused.")
       ).whenA(noTargets && webui.enabled)
-      sonarr <- sonarrTargets.traverse(getSonarrConfig(configReader, client, startupRetryDelays))
+      sonarr <- sonarrTargets.traverse(reuse(cache.sonarr, _)(getSonarrConfig(configReader, client, startupRetryDelays)))
       _      <- IO(logger.info("No Sonarr API key configured, shows will not be synced")).whenA(sonarr.isEmpty)
-      radarr <- radarrTargets.traverse(getRadarrConfig(configReader, client, startupRetryDelays))
+      radarr <- radarrTargets.traverse(reuse(cache.radarr, _)(getRadarrConfig(configReader, client, startupRetryDelays)))
       _      <- IO(logger.info("No Radarr API key configured, movies will not be synced")).whenA(radarr.isEmpty)
-      refreshInterval = opt(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds
+      refreshInterval = parseRefreshInterval(opt(Keys.intervalSeconds))
       plexTokens      = parseList(opt(Keys.plexToken))
       _ <- IO(logger.warn("Missing plex token")).whenA(plexTokens.isEmpty)
       skipFriendSync = bool(Keys.skipFriendSync)
-      plexWatchlistUrls <- getPlexWatchlistUrls(client)(configReader, plexTokens, skipFriendSync)
+      rssKey = skipFriendSync.toString :: plexTokens.toList.sorted ++
+        List(Keys.plexWatchlist1, Keys.plexWatchlist2).flatMap(k => opt(k).toList)
+      plexWatchlistUrls <- cache.rss.get(rssKey).filter(_.nonEmpty) match {
+        case Some(urls) => IO(logger.debug("Plex tokens are unchanged, reusing the Plex RSS feeds")).as(urls)
+        case None       => getPlexWatchlistUrls(client)(configReader, plexTokens, skipFriendSync)
+      }
+      _ <- probeCache.traverse_(_.set(ProbeCache(sonarr.toMap, radarr.toMap, Map(rssKey -> plexWatchlistUrls))))
     } yield Configuration(
       refreshInterval,
       parseFullSyncInterval(opt(Keys.fullSyncInterval)),
-      sonarr,
-      radarr,
+      sonarr.map(_._2),
+      radarr.map(_._2),
       PlexConfiguration(
         plexWatchlistUrls,
         plexTokens,
@@ -90,7 +127,7 @@ object ConfigurationUtils {
   def bootstrap(configReader: ConfigurationReader): Configuration = {
     val opt = optReader(configReader)
     Configuration(
-      refreshInterval = opt(Keys.intervalSeconds).flatMap(_.toIntOption).getOrElse(120).seconds,
+      refreshInterval = parseRefreshInterval(opt(Keys.intervalSeconds)),
       fullSyncInterval = parseFullSyncInterval(opt(Keys.fullSyncInterval)),
       sonarrInstances = Nil,
       radarrInstances = Nil,
@@ -125,7 +162,8 @@ object ConfigurationUtils {
       httpsEnabled = flag(Keys.webuiHttpsEnabled, default = false),
       httpsPort = port(Keys.webuiHttpsPort).getOrElse(9443),
       tlsKeystorePath = opt(Keys.webuiTlsKeystorePath),
-      tlsKeystorePassword = opt(Keys.webuiTlsKeystorePassword)
+      tlsKeystorePassword = opt(Keys.webuiTlsKeystorePassword),
+      tlsHostnames = opt(Keys.webuiTlsHostnames).toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty)
     )
   }
 
@@ -138,16 +176,37 @@ object ConfigurationUtils {
     def key(suffix: String): String = s"$prefix.$suffix"
   }
 
+  /** Keys defined in `config.yaml` itself, when the reader knows them. */
+  private def fileKeysOf(configReader: ConfigurationReader): Option[Set[String]] = configReader match {
+    case f: FileBackedReader => Some(f.fileKeys)
+    case _                   => None
+  }
+
   /** Configured instances that have an API key: the legacy single block (`sonarr:`, named `default` unless a `name` is
     * given) first, then each `sonarrInstances` list entry in order (named `sonarr-<n>` by default). Duplicate names are
     * suffixed so every instance stays addressable.
+    *
+    * @param fileKeys
+    *   keys defined in `config.yaml`, when known. Once the file defines the instance list, a legacy instance that only
+    *   comes from environment variables / system properties (e.g. `SONARR_API_KEY`) is ignored: it is invisible and
+    *   not removable in the Web UI and would otherwise duplicate every add.
     */
-  private[configuration] def instanceTargets(opt: String => Option[String])(
+  private[configuration] def instanceTargets(opt: String => Option[String], fileKeys: Option[Set[String]] = None)(
       legacyPrefix: String,
       listPrefix: String
   ): List[InstanceTarget] = {
-    val legacy = List(legacyPrefix).filter(p => opt(s"$p.${Keys.Instance.apiKey}").isDefined).map { p =>
-      InstanceTarget(p, opt(s"$p.${Keys.Instance.name}").getOrElse("default"))
+    val legacyApiKey = s"$legacyPrefix.${Keys.Instance.apiKey}"
+    val envOnlyLegacy = fileKeys.exists { keys =>
+      !keys.contains(legacyApiKey) && keys.exists(_.startsWith(s"$listPrefix."))
+    }
+    val legacy = List(legacyPrefix).filter(_ => opt(legacyApiKey).isDefined).flatMap { p =>
+      if (envOnlyLegacy) {
+        logger.warn(
+          s"Ignoring the '$legacyPrefix' instance from environment variables because config.yaml defines '$listPrefix'. " +
+            s"Remove the ${legacyPrefix.toUpperCase}_* variables or add the instance to config.yaml."
+        )
+        Nil
+      } else List(InstanceTarget(p, opt(s"$p.${Keys.Instance.name}").getOrElse("default")))
     }
     val listed = (0 until Keys.MaxInstances).toList.flatMap { i =>
       val p = s"$listPrefix.$i"
@@ -188,8 +247,52 @@ object ConfigurationUtils {
       onMovieAdded = flag(Keys.notificationsOnMovieAdded, default = true),
       onSeriesAdded = flag(Keys.notificationsOnSeriesAdded, default = true),
       onError = flag(Keys.notificationsOnError, default = true),
-      onTokenExpired = flag(Keys.notificationsOnTokenExpired, default = true)
+      onTokenExpired = flag(Keys.notificationsOnTokenExpired, default = true),
+      ntfyToken = opt(Keys.notificationsNtfyToken),
+      ntfyUsername = opt(Keys.notificationsNtfyUsername),
+      ntfyPassword = opt(Keys.notificationsNtfyPassword),
+      telegram = for {
+        token <- opt(Keys.telegramBotToken)
+        chat  <- opt(Keys.telegramChatId)
+      } yield TelegramConfiguration(token, chat, flag(Keys.telegramDisableNotification, default = false)),
+      pushover = for {
+        app  <- opt(Keys.pushoverAppToken)
+        user <- opt(Keys.pushoverUserKey)
+      } yield PushoverConfiguration(
+        app,
+        user,
+        opt(Keys.pushoverPriority).flatMap(_.toIntOption).map(_.max(-2).min(2)),
+        opt(Keys.pushoverSound),
+        opt(Keys.pushoverDevice)
+      ),
+      pushbullet = opt(Keys.pushbulletAccessToken).map { token =>
+        PushbulletConfiguration(token, opt(Keys.pushbulletChannelTag), opt(Keys.pushbulletDeviceIden))
+      },
+      email = parseEmail(opt)
     )
+  }
+
+  /** `notifications.email.*`: needs a host, a sender and at least one recipient. */
+  private def parseEmail(opt: String => Option[String]): Option[EmailConfiguration] = {
+    val to = opt(Keys.emailTo).toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty)
+    for {
+      host <- opt(Keys.emailHost)
+      from <- opt(Keys.emailFrom)
+      if to.nonEmpty
+    } yield {
+      val tls      = opt(Keys.emailTls).flatMap(_.toBooleanOption).getOrElse(false)
+      val starttls = opt(Keys.emailStarttls).flatMap(_.toBooleanOption).getOrElse(!tls)
+      EmailConfiguration(
+        host = host,
+        port = opt(Keys.emailPort).flatMap(_.toIntOption).filter(p => p > 0 && p < 65536).getOrElse(if (tls) 465 else 587),
+        tls = tls,
+        starttls = starttls && !tls,
+        username = opt(Keys.emailUsername),
+        password = opt(Keys.emailPassword),
+        from = from,
+        to = to
+      )
+    }
   }
 
   /** Jellyfin and Emby servers from the legacy `jellyfin:` / `emby:` blocks and the `jellyfinInstances` /
@@ -201,7 +304,7 @@ object ConfigurationUtils {
       "jellyfin" -> (Keys.jellyfinPrefix, Keys.jellyfinInstances),
       "emby"     -> (Keys.embyPrefix, Keys.embyInstances)
     ).flatMap { case (serverType, (legacy, list)) =>
-      instanceTargets(opt)(legacy, list).flatMap(parseMediaServer(opt, serverType))
+      instanceTargets(opt, fileKeysOf(configReader))(legacy, list).flatMap(parseMediaServer(opt, serverType))
     }
   }
 
@@ -238,6 +341,22 @@ object ConfigurationUtils {
   private def parseList(raw: Option[String]): Set[String] =
     raw.toList.flatMap(_.split(',')).map(_.trim).filter(_.nonEmpty).toSet
 
+  /** `interval.seconds`: the RSS poll interval, at least [[MinRefreshInterval]] so a 0 or negative value can't make the
+    * loop spin against rss.plex.tv.
+    */
+  private[configuration] def parseRefreshInterval(raw: Option[String]): FiniteDuration =
+    raw.map { value =>
+      value.toLongOption match {
+        case Some(s) if s.seconds >= MinRefreshInterval => s.seconds
+        case Some(s) =>
+          logger.warn(s"Refresh interval ${s}s is too short, using $MinRefreshInterval")
+          MinRefreshInterval
+        case None =>
+          logger.warn(s"Unable to parse refresh interval '$value', using $DefaultRefreshInterval")
+          DefaultRefreshInterval
+      }
+    }.getOrElse(DefaultRefreshInterval)
+
   /** Plain number = minutes, otherwise a Scala duration such as `1 hour` or `45min`. Minimum 1 minute. */
   private[configuration] def parseFullSyncInterval(raw: Option[String]): FiniteDuration =
     raw.map { value =>
@@ -254,13 +373,14 @@ object ConfigurationUtils {
       }
     }.getOrElse(DefaultFullSyncInterval)
 
-  /** Configured URL first (with `http://` added only when no scheme is given), then common local defaults. */
-  private[configuration] def candidateUrls(configured: Option[String], port: Int): List[Uri] = {
-    val fromConfig = configured.map(_.trim).filter(_.nonEmpty).map { raw =>
-      normalizeBaseUrl(raw).getOrElse(throwError(s"Invalid base URL: $raw"))
+  /** The configured URL only (with `http://` added only when no scheme is given), so an explicitly configured instance
+    * is never bound to (or sent its API key to) another host. Without a configured URL, the common local defaults.
+    */
+  private[configuration] def candidateUrls(configured: Option[String], port: Int): List[Uri] =
+    configured.map(_.trim).filter(_.nonEmpty) match {
+      case Some(raw) => List(normalizeBaseUrl(raw).getOrElse(throwError(s"Invalid base URL: $raw")))
+      case None      => possibleLocalHosts.map(h => Uri.unsafeFromString(s"$h:$port"))
     }
-    (fromConfig.toList ++ possibleLocalHosts.map(h => Uri.unsafeFromString(s"$h:$port"))).distinct
-  }
 
   /** Probes the candidate URLs' `/health` endpoint, retrying with backoff while none of them answers (the *arr app may
     * still be starting). Any HTTP response, including 401 for a wrong API key, counts as reachable so configuration

@@ -37,6 +37,7 @@ object ConfigurationRedactor {
        |    https: ${if (w.httpsEnabled) s"port ${w.httpsPort}" else "disabled"}
        |    tlsKeystorePath: ${w.tlsKeystorePath.getOrElse("auto-generated")}
        |    tlsKeystorePassword: ${w.tlsKeystorePassword.fold("not set")(_ => Redacted)}
+       |    tlsHostnames: ${if (w.tlsHostnames.isEmpty) "none" else w.tlsHostnames.mkString(", ")}
        |""".stripMargin
 
   private def sonarrSection(instances: List[SonarrConfiguration]): String =
@@ -106,6 +107,11 @@ object ConfigurationRedactor {
        |    ntfyTopic: ${secret(n.ntfyTopic)}
        |    gotifyUrl: ${secret(n.gotifyUrl)}
        |    gotifyToken: ${secret(n.gotifyToken)}
+       |    ntfyAuth: ${if (n.ntfyToken.isDefined) "token" else if (n.ntfyUsername.isDefined) "basic" else "none"}
+       |    telegram: ${n.telegram.fold("not set")(_ => "configured")}
+       |    pushover: ${n.pushover.fold("not set")(_ => "configured")}
+       |    pushbullet: ${n.pushbullet.fold("not set")(_ => "configured")}
+       |    email: ${n.email.fold("not set")(e => s"${e.host}:${e.port} (${if (e.tls) "tls" else if (e.starttls) "starttls" else "plain"}), ${e.to.size} recipient(s)")}
        |    events: movieAdded=${n.onMovieAdded}, seriesAdded=${n.onSeriesAdded}, error=${n.onError}, tokenExpired=${n.onTokenExpired}
        |""".stripMargin
   }

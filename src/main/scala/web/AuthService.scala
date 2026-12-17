@@ -2,7 +2,8 @@ package web
 
 import cats.effect.std.Semaphore
 import cats.effect.{IO, Ref}
-import io.circe.generic.semiauto.deriveCodec
+import io.circe.generic.extras.semiauto.deriveConfiguredCodec
+import io.circe.generic.extras.{Configuration => CirceConfiguration}
 import io.circe.parser.decode
 import io.circe.syntax._
 import io.circe.Codec
@@ -20,11 +21,15 @@ import scala.util.Try
 
 /** Persisted account: PBKDF2 password hash and the HMAC secret that signs session cookies. Lives in `config/auth.json`,
   * never in `config.yaml` or the logs.
+  *
+  * @param sessionEpoch
+  *   embedded in every session token; bumping it ("sign out everywhere") invalidates all issued sessions
   */
-final case class AuthRecord(username: String, salt: String, hash: String, iterations: Int, secret: String)
+final case class AuthRecord(username: String, salt: String, hash: String, iterations: Int, secret: String, sessionEpoch: Long = 0L)
 
 object AuthRecord {
-  implicit val codec: Codec[AuthRecord] = deriveCodec
+  implicit private val circeConfig: CirceConfiguration = CirceConfiguration.default.withDefaults
+  implicit val codec: Codec[AuthRecord]                 = deriveConfiguredCodec
 }
 
 sealed trait AuthError { def message: String }
@@ -34,14 +39,33 @@ object AuthError {
   case object InvalidCredentials               extends AuthError { val message = "Invalid username or password" }
   final case class Invalid(message: String)    extends AuthError
   final case class Unavailable(message: String) extends AuthError
+  case object InvalidSetupToken                extends AuthError {
+    val message = "Invalid setup token. It is printed in the watchlistarr logs (or set with WEBUI_SETUP_TOKEN)"
+  }
+  final case class TooManyAttempts(retryAfterSeconds: Long) extends AuthError {
+    def message = s"Too many failed login attempts, try again in $retryAfterSeconds s"
+  }
 }
 
 /** Single-account authentication for the Web UI.
   *
-  * Sessions are stateless: the cookie holds `base64url(username \n expiresAtMillis)` and an HMAC-SHA256 signature over
-  * it. Changing the password rotates the secret, which invalidates every other session.
+  * Sessions are stateless: the cookie holds `base64url(username \n expiresAtMillis \n sessionEpoch)` and an HMAC-SHA256
+  * signature over it. Changing the password rotates the secret, and "sign out everywhere" bumps the epoch; both
+  * invalidate every issued session.
+  *
+  * The first account can only be created with the one-time setup token printed to the logs at startup, so whoever
+  * reaches the port first can't take over a fresh install. Password hashing is limited to [[MaxConcurrentHashes]] at a
+  * time, and failed logins back off exponentially per client address.
   */
-final class AuthService private (file: Path, state: Ref[IO, AuthService.State], lock: Semaphore[IO], sessionTtl: FiniteDuration) {
+final class AuthService private (
+    file: Path,
+    state: Ref[IO, AuthService.State],
+    lock: Semaphore[IO],
+    hashing: Semaphore[IO],
+    failures: Ref[IO, Map[String, AuthService.Failures]],
+    sessionTtl: FiniteDuration,
+    setupTokenValue: Option[String]
+) {
 
   import AuthService._
 
@@ -53,16 +77,22 @@ final class AuthService private (file: Path, state: Ref[IO, AuthService.State], 
     case _                   => true
   }
 
-  /** Creates the one account, only while none exists. Returns a session token. */
-  def setup(username: String, password: String): IO[Either[AuthError, String]] =
+  /** The one-time token required by [[setup]], while no account exists. */
+  private[web] def setupToken: IO[Option[String]] = initialized.map(init => if (init) None else setupTokenValue)
+
+  /** Creates the one account, only while none exists and only with the setup token. Returns a session token. */
+  def setup(username: String, password: String, setupToken: String): IO[Either[AuthError, String]] =
     lock.permit.surround {
       state.get.flatMap {
+        case State.Uninitialized if !setupTokenValue.exists(t => MessageDigest.isEqual(utf8(t), utf8(setupToken.trim))) =>
+          IO(logger.warn("Web UI setup attempted with an invalid setup token")) >>
+            IO.sleep(FailedLoginDelay).as(Left(AuthError.InvalidSetupToken))
         case State.Uninitialized =>
           validate(username.trim, password) match {
             case Some(err) => IO.pure(Left(err))
             case None =>
               for {
-                record <- IO.blocking(newRecord(username.trim, password))
+                record <- hashing.permit.surround(IO.blocking(newRecord(username.trim, password)))
                 _      <- persist(record)
                 _      <- state.set(State.Ready(record))
                 _      <- IO(logger.info(s"Web UI account '${record.username}' created"))
@@ -72,18 +102,55 @@ final class AuthService private (file: Path, state: Ref[IO, AuthService.State], 
       }
     }
 
-  /** Verifies the credentials and returns a session token. Failures are slowed down to make guessing expensive. */
-  def login(username: String, password: String): IO[Either[AuthError, String]] =
+  /** Verifies the credentials and returns a session token. Failures are slowed down and, per `client` address, back
+    * off exponentially after [[FreeAttempts]] failures; at most [[MaxConcurrentHashes]] passwords are hashed at once.
+    */
+  def login(username: String, password: String, client: String = "unknown"): IO[Either[AuthError, String]] =
     state.get.flatMap {
       case State.Uninitialized => IO.pure(Left(AuthError.Unavailable("No account has been created yet")))
       case State.Broken(msg)   => IO.pure(Left(AuthError.Unavailable(msg)))
       case State.Ready(record) =>
-        IO.blocking(checkPassword(record, password)).flatMap { passwordOk =>
-          val nameOk = MessageDigest.isEqual(utf8(record.username.toLowerCase), utf8(username.trim.toLowerCase))
-          if (passwordOk && nameOk) IO.pure(Right(issue(record)))
-          else
-            IO(logger.warn("Failed Web UI login attempt")) >> IO.sleep(FailedLoginDelay).as(Left(AuthError.InvalidCredentials))
+        IO.realTime.map(_.toMillis).flatMap { now =>
+          failures.get.map(_.get(client).filter(_.lockedUntil > now)).flatMap {
+            case Some(f) =>
+              IO.pure(Left(AuthError.TooManyAttempts(math.max(1L, (f.lockedUntil - now + 999) / 1000))))
+            case None =>
+              hashing.permit.surround(IO.blocking(checkPassword(record, password))).flatMap { passwordOk =>
+                val nameOk = MessageDigest.isEqual(utf8(record.username.toLowerCase), utf8(username.trim.toLowerCase))
+                if (passwordOk && nameOk) failures.update(_ - client).as(Right(issue(record)))
+                else
+                  recordFailure(client, now).flatMap { count =>
+                    IO(logger.warn(s"Failed Web UI login attempt from $client ($count consecutive)"))
+                  } >> IO.sleep(FailedLoginDelay).as(Left(AuthError.InvalidCredentials))
+              }
+          }
         }
+    }
+
+  /** Counts a failed login and locks the client out for `2^(n - FreeAttempts)` seconds (capped) once past the free
+    * attempts. Returns the consecutive failure count. Old entries are pruned so the map stays small.
+    */
+  private def recordFailure(client: String, now: Long): IO[Int] =
+    failures.modify { all =>
+      val pruned = if (all.size > MaxTrackedClients) all.filter(_._2.lastFailure > now - FailureMemory.toMillis) else all
+      val count  = pruned.get(client).filter(_.lastFailure > now - FailureMemory.toMillis).fold(0)(_.count) + 1
+      val lock   = if (count <= FreeAttempts) 0L else math.min(MaxBackoff.toMillis, 1000L << math.min(count - FreeAttempts - 1, 20))
+      (pruned.updated(client, Failures(count, now, now + lock)), count)
+    }
+
+  /** Invalidates every issued session ("sign out everywhere") and returns a fresh token for the caller. */
+  def revokeAll(): IO[Either[AuthError, String]] =
+    lock.permit.surround {
+      state.get.flatMap {
+        case State.Ready(record) =>
+          val next = record.copy(sessionEpoch = record.sessionEpoch + 1)
+          for {
+            _ <- persist(next)
+            _ <- state.set(State.Ready(next))
+            _ <- IO(logger.info("All Web UI sessions revoked"))
+          } yield Right(issue(next))
+        case _ => IO.pure(Left(AuthError.Unavailable("No account has been created yet")))
+      }
     }
 
   /** The username of a valid, unexpired session token. */
@@ -98,14 +165,15 @@ final class AuthService private (file: Path, state: Ref[IO, AuthService.State], 
     lock.permit.surround {
       state.get.flatMap {
         case State.Ready(record) =>
-          IO.blocking(checkPassword(record, currentPassword)).flatMap {
+          hashing.permit.surround(IO.blocking(checkPassword(record, currentPassword))).flatMap {
             case false => IO.sleep(FailedLoginDelay).as(Left(AuthError.Invalid("Current password is incorrect")))
             case true =>
               validate(record.username, newPassword) match {
                 case Some(err) => IO.pure(Left(err))
                 case None =>
                   for {
-                    next <- IO.blocking(newRecord(record.username, newPassword))
+                    next <- hashing.permit.surround(IO.blocking(newRecord(record.username, newPassword)))
+                      .map(_.copy(sessionEpoch = record.sessionEpoch + 1))
                     _    <- persist(next)
                     _    <- state.set(State.Ready(next))
                     _    <- IO(logger.info("Web UI password changed"))
@@ -119,7 +187,7 @@ final class AuthService private (file: Path, state: Ref[IO, AuthService.State], 
   def sessionMaxAge: FiniteDuration = sessionTtl
 
   private def issue(record: AuthRecord): String = {
-    val payload = b64(utf8(s"${record.username}\n${System.currentTimeMillis() + sessionTtl.toMillis}"))
+    val payload = b64(utf8(s"${record.username}\n${System.currentTimeMillis() + sessionTtl.toMillis}\n${record.sessionEpoch}"))
     s"$payload.${b64(sign(record, payload))}"
   }
 
@@ -147,8 +215,17 @@ object AuthService {
   val MinPasswordLength                = 6
   val MaxUsernameLength                = 64
   val DefaultSessionTtl: FiniteDuration = 30.days
+  val MaxConcurrentHashes              = 2
+  val FreeAttempts                     = 3
+  val MaxBackoff: FiniteDuration       = 15.minutes
+  val SetupTokenEnv                    = "WEBUI_SETUP_TOKEN"
+  private val FailureMemory            = 1.hour
+  private val MaxTrackedClients        = 1024
   private val FailedLoginDelay         = 300.millis
   private val random                   = new SecureRandom()
+
+  /** Consecutive failed logins of one client, and until when it is locked out (epoch millis). */
+  final private[web] case class Failures(count: Int, lastFailure: Long, lockedUntil: Long)
 
   sealed private trait State
   private object State {
@@ -157,8 +234,16 @@ object AuthService {
     final case class Broken(message: String)      extends State
   }
 
-  /** Loads `file` if it exists. A corrupt file locks the Web UI (fail closed) instead of allowing a new setup. */
-  def create(file: Path, sessionTtl: FiniteDuration = DefaultSessionTtl): IO[AuthService] = {
+  /** Loads `file` if it exists. A corrupt file locks the Web UI (fail closed) instead of allowing a new setup.
+    *
+    * Without an account, a one-time setup token is required to create it: `setupTokenOverride` (by default the
+    * `WEBUI_SETUP_TOKEN` environment variable) or a random one, which is logged prominently.
+    */
+  def create(
+      file: Path,
+      sessionTtl: FiniteDuration = DefaultSessionTtl,
+      setupTokenOverride: Option[String] = sys.env.get(SetupTokenEnv)
+  ): IO[AuthService] = {
     val logger = LoggerFactory.getLogger(getClass)
     for {
       initial <- IO.blocking {
@@ -172,9 +257,38 @@ object AuthService {
               State.Broken(msg)
           }
       }
-      ref  <- Ref.of[IO, State](initial)
-      lock <- Semaphore[IO](1)
-    } yield new AuthService(file, ref, lock, sessionTtl)
+      token = setupTokenOverride.map(_.trim).filter(_.nonEmpty)
+      setupToken <- initial match {
+        case State.Uninitialized =>
+          val value = token.getOrElse(newSetupToken())
+          IO {
+            if (token.isDefined) logger.warn(s"No Web UI account exists yet: create it with the setup token from $SetupTokenEnv")
+            else
+              logger.warn(
+                s"""
+                   |================================================================
+                   |  No Web UI account exists yet. Open the Web UI and enter this
+                   |  one-time setup token to create the administrator account:
+                   |
+                   |      $value
+                   |
+                   |  (set $SetupTokenEnv to choose your own)
+                   |================================================================""".stripMargin
+              )
+          }.as(Some(value))
+        case _ => IO.pure(None)
+      }
+      ref      <- Ref.of[IO, State](initial)
+      lock     <- Semaphore[IO](1)
+      hashing  <- Semaphore[IO](MaxConcurrentHashes.toLong)
+      failures <- Ref.of[IO, Map[String, Failures]](Map.empty)
+    } yield new AuthService(file, ref, lock, hashing, failures, sessionTtl, setupToken)
+  }
+
+  /** `XXXX-XXXX-XXXX-XXXX` from an alphabet without look-alike characters (~80 bits). */
+  private[web] def newSetupToken(): String = {
+    val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+    (1 to 4).map(_ => (1 to 4).map(_ => alphabet.charAt(random.nextInt(alphabet.length))).mkString).mkString("-")
   }
 
   private[web] def validate(username: String, password: String): Option[AuthError] =
@@ -212,8 +326,11 @@ object AuthService {
         Try(unb64(signature)).toOption.filter(MessageDigest.isEqual(_, sign(record, payload))).flatMap { _ =>
           Try(new String(unb64(payload), StandardCharsets.UTF_8)).toOption.flatMap {
             _.split('\n') match {
-              case Array(user, expires) if user == record.username && expires.toLongOption.exists(_ > now) => Some(user)
-              case _                                                                                   => None
+              case Array(user, expires, epoch)
+                  if user == record.username && expires.toLongOption.exists(_ > now) &&
+                    epoch.toLongOption.contains(record.sessionEpoch) =>
+                Some(user)
+              case _ => None
             }
           }
         }

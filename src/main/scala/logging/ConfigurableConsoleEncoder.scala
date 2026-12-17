@@ -8,14 +8,27 @@ import io.circe.syntax._
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 
+/** `log.format` = `json` or plain text. Read from `-Dlog.format` / `LOG_FORMAT` at startup and from the configuration
+  * (`log.format` in config.yaml) whenever it is (re)loaded, see [[ConfigurableConsoleEncoder.setFormat]].
+  */
+object ConfigurableConsoleEncoder {
+  private val startupJson: Boolean =
+    sys.props.get("log.format").orElse(sys.env.get("LOG_FORMAT")).exists(_.equalsIgnoreCase("json"))
+
+  @volatile private var json: Boolean = startupJson
+
+  def isJson: Boolean = json
+
+  /** Switches every console encoder to the given format; `None` restores the startup default. */
+  def setFormat(format: Option[String]): Unit =
+    json = format.map(_.trim.equalsIgnoreCase("json")).getOrElse(startupJson)
+}
+
 class ConfigurableConsoleEncoder extends EncoderBase[ILoggingEvent] {
   @volatile private var patternLayout: PatternLayout = _
-  private val isJson: Boolean = sys.props.get("log.format")
-    .orElse(sys.env.get("LOG_FORMAT"))
-    .exists(_.equalsIgnoreCase("json"))
 
   override def start(): Unit = {
-    if (!isJson) {
+    {
       val layout = new PatternLayout()
       layout.setPattern("%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n")
       layout.setContext(context)
@@ -26,7 +39,7 @@ class ConfigurableConsoleEncoder extends EncoderBase[ILoggingEvent] {
   }
 
   override def encode(event: ILoggingEvent): Array[Byte] = {
-    if (isJson) {
+    if (ConfigurableConsoleEncoder.isJson) {
       val baseFields: List[(String, Json)] = List(
         "timestamp" -> Instant.ofEpochMilli(event.getTimeStamp).toString.asJson,
         "level"     -> event.getLevel.toString.asJson,

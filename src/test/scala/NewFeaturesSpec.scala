@@ -26,7 +26,7 @@ class NewFeaturesSpec extends AnyFlatSpec with Matchers with MockFactory with Ra
     i1.matchesDuplicate(i4) shouldBe false
   }
 
-  "Metrics and MetricsServer.routes" should "expose Prometheus /metrics and JSON /healthz with 200 when healthy and 503 when token invalid" in {
+  "Metrics and MetricsServer.routes" should "expose Prometheus /metrics and JSON /healthz with 200 when healthy and 200 degraded when token invalid" in {
     val metrics = Metrics.create.unsafeRunSync()
     metrics.incSynced("radarr").unsafeRunSync()
     metrics.incSkipped("duplicate").unsafeRunSync()
@@ -46,7 +46,8 @@ class NewFeaturesSpec extends AnyFlatSpec with Matchers with MockFactory with Ra
 
     metrics.setPlexTokenValid(false).unsafeRunSync()
     val respHealthBad = routes.run(Request[IO](Method.GET, Uri.unsafeFromString("/healthz"))).unsafeRunSync()
-    respHealthBad.status shouldBe Status.ServiceUnavailable
+    respHealthBad.status shouldBe Status.Ok
+    respHealthBad.as[String].unsafeRunSync() should (include("\"status\":\"degraded\"") and include("\"plexTokenValid\":false"))
   }
 
   "RadarrUtils with radarrSkipUnreleased" should "skip movies whose status is below minimumAvailability" in {

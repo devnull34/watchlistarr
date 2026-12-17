@@ -9,9 +9,16 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{AtomicMoveNotSupportedException, Files, Paths, StandardCopyOption}
 import java.util
 import scala.jdk.CollectionConverters.{ListHasAsScala, MapHasAsScala}
-import scala.util.Try
+import scala.util.{Try, Using}
 
-object FileAndSystemPropertyReader extends ConfigurationReader {
+/** A reader backed by `config.yaml` that can tell which keys come from the file itself (as opposed to the system
+  * property / environment variable fallback).
+  */
+trait FileBackedReader extends ConfigurationReader {
+  def fileKeys: Set[String]
+}
+
+object FileAndSystemPropertyReader extends FileBackedReader {
 
   private val logger = LoggerFactory.getLogger(getClass)
 
@@ -30,25 +37,10 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     if (!file.exists()) {
       Right(SystemPropertyReader)
     } else {
-      try {
-        val inputStream = new FileInputStream(file)
-        try {
-          val loaded = yaml.load[util.Map[String, Object]](inputStream)
-          if (loaded == null) {
-            // Empty YAML file, treat as empty config
-            Right(new FreshYamlReader(Map.empty))
-          } else if (!loaded.isInstanceOf[util.Map[_, _]]) {
-            Left(new IllegalArgumentException("YAML root is not a map"))
-          } else {
-            val flat = flattenYaml(Map.from(loaded.asScala))
-            Right(new FreshYamlReader(flat))
-          }
-        } finally {
-          inputStream.close()
-        }
-      } catch {
-        case ex: Exception =>
-          Left(ex)
+      Try(Using.resource(new FileInputStream(file))(yaml.load[Object](_))).toEither.flatMap {
+        case null                    => Right(new FreshYamlReader(Map.empty)) // Empty YAML file, treat as empty config
+        case loaded: util.Map[_, _] => Right(new FreshYamlReader(flattenYaml(loaded.asScala.map { case (k, v) => k.toString -> (v: Any) }.toMap)))
+        case _                       => Left(new IllegalArgumentException("YAML root is not a map"))
       }
     }
   }
@@ -77,9 +69,7 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
       }
 
       if (file.exists()) {
-        val inputStream = new FileInputStream(file)
-        val result = yaml.load[util.Map[String, Object]](inputStream)
-        inputStream.close()
+        val result = Using.resource(new FileInputStream(file))(yaml.load[util.Map[String, Object]](_))
         if (result == null) Map.empty[String, String]
         else flattenYaml(Map.from(result.asScala))
       } else {
@@ -98,6 +88,8 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
       data.get(key)
     else
       SystemPropertyReader.getConfigOption(key)
+
+  override def fileKeys: Set[String] = data.keySet
 
   /** Top-level keys that must hold a list of maps (one map per instance). */
   private val InstanceListKeys =
@@ -170,6 +162,17 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
     case (k, v: Integer) =>
       List((k, v.toString))
 
+    case (k, v: java.lang.Long) =>
+      List((k, v.toString))
+
+    case (k, v: java.math.BigInteger) =>
+      List((k, v.toString))
+
+    case (k, v: java.lang.Double) =>
+      // 1.0 -> "1", so whole numbers written with a decimal point still parse as integers
+      val d = v.doubleValue
+      List((k, if (d.isWhole && math.abs(d) < 1e15) d.toLong.toString else v.toString))
+
     case (k, v: java.lang.Boolean) =>
       List((k, v.toString))
 
@@ -187,8 +190,9 @@ object FileAndSystemPropertyReader extends ConfigurationReader {
   }
 
   // Reader for freshly parsed YAML map, falling back to SystemPropertyReader
-  private class FreshYamlReader(flat: Map[String, String]) extends ConfigurationReader {
+  private class FreshYamlReader(flat: Map[String, String]) extends FileBackedReader {
     override def getConfigOption(key: String): Option[String] =
       flat.get(key).orElse(SystemPropertyReader.getConfigOption(key))
+    override def fileKeys: Set[String] = flat.keySet
   }
 }

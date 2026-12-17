@@ -26,10 +26,13 @@ trait PlexUtils {
 
   /** Plex metadata key (`/library/metadata/<ratingKey>`) -> resolved item, so the periodic full sync does not re-fetch
     * the metadata of every watchlisted item each cycle. `None` = Plex has no metadata for that key. Transient errors
-    * are not cached. Bounded to 2,000 entries for 24h.
+    * are not cached. Bounded to 5,000 entries (large friend lists) for 24h.
     */
   private val metadataCache: Cache[String, Option[Item]] =
-    Scaffeine().expireAfterWrite(24.hours).maximumSize(2000).build[String, Option[Item]]()
+    Scaffeine().expireAfterWrite(24.hours).maximumSize(5000).build[String, Option[Item]]()
+
+  /** Concurrent Plex metadata requests for cache misses. */
+  private val MetadataParallelism = 4
 
   def clearMetadataCache(): Unit = metadataCache.invalidateAll()
 
@@ -240,8 +243,9 @@ trait PlexUtils {
   private def considerateDelay: IO[Unit] = IO(Random.nextInt(11)).flatMap(s => IO.sleep(3.seconds + s.seconds))
 
   // We don't have all the information available in the watchlist, so we need additional (cached) calls to Plex
+  // Cache hits are answered directly; misses are fetched with bounded parallelism.
   private def resolveItems(client: HttpClient, token: String)(items: List[TokenWatchlistItem]): IO[Set[Item]] =
-    items.traverse(resolveItem(client, token)).map(_.flatten.toSet)
+    IO.parTraverseN(MetadataParallelism)(items.distinctBy(i => cleanKey(i.key)))(resolveItem(client, token)).map(_.flatten.toSet)
 
   private def resolveItem(client: HttpClient, token: String)(i: TokenWatchlistItem): IO[Option[Item]] = {
     val key = cleanKey(i.key)

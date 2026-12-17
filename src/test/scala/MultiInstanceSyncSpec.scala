@@ -95,4 +95,17 @@ class MultiInstanceSyncSpec extends AnyFlatSpec with Matchers {
 
     posts should contain theSameElementsAs List("radarr" -> 1L, "radarr" -> 2L)
   }
+
+  it should "name the legacy 'default' instance by its host in notifications, never as 'default'" in {
+    val single = config.copy(radarrInstances = List(radarr("default", "radarr-legacy", InstanceRouting())))
+    val added = (for {
+      posts <- Ref.of[IO, List[(String, Long)]](Nil)
+      added <- Ref.of[IO, List[(String, String)]](Nil)
+      _     <- PlexTokenSync.runFull(single, new RecordingClient(posts), None, new RecordingNotifier(added), favorites)
+      a     <- added.get
+    } yield a).unsafeRunSync()
+
+    added.map(_._2).distinct shouldBe List("radarr-legacy:7878")
+    added.map(_._2) should not contain "default"
+  }
 }

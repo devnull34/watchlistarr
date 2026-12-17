@@ -3,6 +3,7 @@
 ## If you're running this on a slower system (e.g. Raspberry Pi), you may want to increase this
 ## This is the RSS (Plex Pass) polling interval. Each poll waits this long plus a random 0-20% jitter.
 ## Without Plex Pass there is no RSS feed and only the periodic full sync (plex.fullSyncInterval) runs, see README
+## Minimum 10 seconds
 #  seconds: 120
 
 #################################################################
@@ -81,6 +82,14 @@
 #    routing:
 #      genres: [Kids, Family]
 #      default: false
+#  - name: jellyfin-requests
+#    baseUrl: "http://radarr-jf:7878"
+#    apikey: "YOUR-THIRD-API-KEY"
+#    routing:
+## Only items favorited in Jellyfin by alice or bob (sources: plex, jellyfin, emby; users: requesting users)
+#      sources: [jellyfin]
+#      users: [alice, bob]
+#      default: false
 
 #sonarrInstances:
 #  - name: anime
@@ -107,6 +116,7 @@
 
 #################################################################
 ## Notifications (optional)
+## Every configured channel receives every enabled event. Leave a channel out to disable it.
 #################################################################
 
 #notifications:
@@ -114,10 +124,43 @@
 #  discordWebhookUrl: "https://discord.com/api/webhooks/..."
 #  slackWebhookUrl: "https://hooks.slack.com/services/..."
 #  webhookUrl: "https://example.com/watchlistarr"
+## ntfy: server URL + topic (or a full topic URL). Published as JSON. Optional auth: access token, or username + password
 #  ntfyUrl: "https://ntfy.sh"
 #  ntfyTopic: "watchlistarr"
+#  ntfyToken: "tk_..."
+#  ntfyUsername: "user"
+#  ntfyPassword: "password"
+## Gotify: the app token is sent in the X-Gotify-Key header
 #  gotifyUrl: "https://gotify.example.com"
 #  gotifyToken: "YOUR-GOTIFY-APP-TOKEN"
+#  telegram:
+#    botToken: "123456:ABC-DEF..."
+#    chatId: "123456789"
+#    disableNotification: false
+#  pushover:
+#    appToken: "YOUR-PUSHOVER-APP-TOKEN"
+#    userKey: "YOUR-PUSHOVER-USER-KEY"
+## -2 (lowest) to 2 (emergency). DEFAULT: Pushover's default (0)
+#    priority: 0
+#    sound: "pushover"
+#    device: "my-phone"
+#  pushbullet:
+#    accessToken: "o.XXXXXXXX"
+## Optional: push to a channel or to a single device instead of all devices
+#    channelTag: "my-channel"
+#    deviceIden: "ujpah72o0sjAoRtnM0jc"
+#  email:
+#    host: "smtp.example.com"
+## DEFAULT: 587 (STARTTLS) or 465 (tls: true)
+#    port: 587
+## tls: implicit TLS (SMTPS). starttls: upgrade with STARTTLS (DEFAULT: true unless tls is set)
+#    tls: false
+#    starttls: true
+#    username: "watchlistarr@example.com"
+#    password: "YOUR-SMTP-PASSWORD"
+#    from: "watchlistarr@example.com"
+#    to:
+#      - "you@example.com"
 #  onMovieAdded: true
 #  onSeriesAdded: true
 #  onError: true
@@ -146,11 +189,27 @@
 #  perUserTags: false
 
 ## How often the full sync (own watchlists via token, friends' watchlists, RSS) runs.
-## A number is minutes, or use a duration such as "1 hour" / "45min". DEFAULT: 19
+## A number is minutes, or use a duration such as "1 hour" / "45min". DEFAULT: 19 (minimum 1)
+#  fullSyncInterval: 19
+
+#################################################################
+## Metrics (optional)
+## Prometheus /metrics and /healthz on the HTTP port (webui.httpPort, else metrics.port). DEFAULT: enabled on 9090
+#################################################################
 
 #metrics:
 #  enabled: true
 #  port: 9090
+
+#################################################################
+## Logging (optional)
+#################################################################
+
+#log:
+## DEBUG, INFO, WARN or ERROR. DEFAULT: INFO
+#  level: INFO
+## plain or json (one JSON object per line). DEFAULT: plain
+#  format: plain
 
 #################################################################
 ## Web UI / HTTP / HTTPS (optional)
@@ -164,9 +223,22 @@
 #  httpPort: 9090
 #  httpsEnabled: false
 #  httpsPort: 9443
-## PKCS12 keystore. When missing, a self-signed one is generated at config/watchlistarr.p12
-#  tlsKeystorePath: "/app/config/watchlistarr.p12"
+## PKCS12 keystore. When not set, a self-signed one is generated at config/watchlistarr.p12. A configured path that
+## does not exist is an error (HTTPS stays off), it is never generated or overwritten
+#  tlsKeystorePath: "/app/config/my-certificate.p12"
 #  tlsKeystorePassword: "watchlistarr"
+## Extra host names / IPs for the generated certificate (localhost, 127.0.0.1 and this host's name/IP are always in)
+#  tlsHostnames:
+#    - watchlistarr.home.arpa
+#    - 192.168.1.10
+## First run: create the admin account with the one-time setup token printed in the logs, or set WEBUI_SETUP_TOKEN.
+## Behind a TLS-terminating reverse proxy, forward X-Forwarded-Proto: https (Secure cookie + HSTS) and keep Host
+## (or set X-Forwarded-Host) so the Origin check passes.
 
-run:
-  runOnce: false
+#################################################################
+## One-shot mode (optional)
+#################################################################
+
+#run:
+## Run a single full sync and exit (for cron / Kubernetes CronJobs). DEFAULT: false
+#  once: false

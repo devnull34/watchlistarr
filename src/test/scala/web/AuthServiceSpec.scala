@@ -12,15 +12,17 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
 
   private def authFile(): Path = Files.createTempDirectory("watchlistarr-auth").resolve("auth.json")
 
+  private val SetupToken = "TEST-SETUP-TOKEN"
+
   private def service(file: Path = authFile(), ttl: FiniteDuration = AuthService.DefaultSessionTtl): AuthService =
-    AuthService.create(file, ttl).unsafeRunSync()
+    AuthService.create(file, ttl, Some(SetupToken)).unsafeRunSync()
 
   "AuthService.setup" should "create the account once and persist only a salted PBKDF2 hash" in {
     val file = authFile()
     val auth = service(file)
     auth.initialized.unsafeRunSync() shouldBe false
 
-    val token = auth.setup(" admin ", "s3cret-pass").unsafeRunSync().fold(e => fail(e.message), identity)
+    val token = auth.setup(" admin ", "s3cret-pass", SetupToken).unsafeRunSync().fold(e => fail(e.message), identity)
     auth.initialized.unsafeRunSync() shouldBe true
     auth.verify(token).unsafeRunSync() shouldBe Some("admin")
 
@@ -32,14 +34,14 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
 
   it should "refuse a second setup with AlreadyInitialized" in {
     val auth = service()
-    auth.setup("admin", "password1").unsafeRunSync().isRight shouldBe true
-    auth.setup("other", "password2").unsafeRunSync() shouldBe Left(AuthError.AlreadyInitialized)
+    auth.setup("admin", "password1", SetupToken).unsafeRunSync().isRight shouldBe true
+    auth.setup("other", "password2", SetupToken).unsafeRunSync() shouldBe Left(AuthError.AlreadyInitialized)
   }
 
   it should "reject an empty username or a password shorter than 6 characters" in {
     val auth = service()
-    auth.setup("  ", "password1").unsafeRunSync() shouldBe a[Left[_, _]]
-    auth.setup("admin", "12345").unsafeRunSync() match {
+    auth.setup("  ", "password1", SetupToken).unsafeRunSync() shouldBe a[Left[_, _]]
+    auth.setup("admin", "12345", SetupToken).unsafeRunSync() match {
       case Left(AuthError.Invalid(msg)) => msg should include("at least 6")
       case other                        => fail(s"unexpected $other")
     }
@@ -48,7 +50,7 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
 
   "AuthService.login" should "accept valid credentials and reject invalid ones" in {
     val file = authFile()
-    service(file).setup("admin", "password1").unsafeRunSync()
+    service(file).setup("admin", "password1", SetupToken).unsafeRunSync()
 
     // A fresh instance reads the persisted account
     val auth = service(file)
@@ -66,7 +68,7 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
 
   "AuthService.verify" should "reject tampered, foreign, malformed and expired session tokens" in {
     val auth  = service()
-    val token = auth.setup("admin", "password1").unsafeRunSync().toOption.get
+    val token = auth.setup("admin", "password1", SetupToken).unsafeRunSync().toOption.get
 
     val Array(payload, signature) = token.split('.')
     val forgedPayload             = java.util.Base64.getUrlEncoder.withoutPadding.encodeToString(s"admin\n${Long.MaxValue}".getBytes)
@@ -77,17 +79,17 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
 
     // Another installation has another secret
     val other = service()
-    other.setup("admin", "password1").unsafeRunSync()
+    other.setup("admin", "password1", SetupToken).unsafeRunSync()
     other.verify(token).unsafeRunSync() shouldBe None
 
     val expiring = service(ttl = -1.second)
-    val expired  = expiring.setup("admin", "password1").unsafeRunSync().toOption.get
+    val expired  = expiring.setup("admin", "password1", SetupToken).unsafeRunSync().toOption.get
     expiring.verify(expired).unsafeRunSync() shouldBe None
   }
 
   "AuthService.changePassword" should "require the current password and invalidate older sessions" in {
     val auth = service()
-    val old  = auth.setup("admin", "password1").unsafeRunSync().toOption.get
+    val old  = auth.setup("admin", "password1", SetupToken).unsafeRunSync().toOption.get
 
     auth.changePassword("wrong", "password2").unsafeRunSync() shouldBe a[Left[_, _]]
     auth.changePassword("password1", "123").unsafeRunSync() shouldBe a[Left[_, _]]
@@ -105,7 +107,7 @@ class AuthServiceSpec extends AnyFlatSpec with Matchers {
     Files.write(file, "{not json".getBytes(StandardCharsets.UTF_8))
     val auth = service(file)
     auth.initialized.unsafeRunSync() shouldBe true
-    auth.setup("admin", "password1").unsafeRunSync() shouldBe Left(AuthError.AlreadyInitialized)
+    auth.setup("admin", "password1", SetupToken).unsafeRunSync() shouldBe Left(AuthError.AlreadyInitialized)
     auth.login("admin", "password1").unsafeRunSync() shouldBe a[Left[_, _]]
   }
 }

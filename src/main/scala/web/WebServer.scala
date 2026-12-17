@@ -26,10 +26,19 @@ object WebServer {
     "Content-Security-Policy" -> "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
   ).map { case (k, v) => Header.Raw(CIString(k), v) }
 
+  /** Sent on HTTPS responses (direct, or `X-Forwarded-Proto: https` behind a reverse proxy). */
+  val Hsts: Header.Raw = Header.Raw(CIString("Strict-Transport-Security"), "max-age=31536000")
+
   def app(monitoringRoutes: HttpRoutes[IO], webRoutes: Option[HttpRoutes[IO]]): HttpApp[IO] = {
     val inner = (monitoringRoutes <+> webRoutes.getOrElse(HttpRoutes.empty[IO])).orNotFound
-    Kleisli(req => inner.run(req).map(_.putHeaders(SecurityHeaders.map(h => h: Header.ToRaw): _*)))
+    Kleisli { req =>
+      val headers = if (WebRoutes.isHttps(req)) SecurityHeaders :+ Hsts else SecurityHeaders
+      inner.run(req).map(_.putHeaders(headers.map(h => h: Header.ToRaw): _*))
+    }
   }
+
+  /** Adds HSTS to every response of the HTTPS listener. */
+  def withHsts(httpApp: HttpApp[IO]): HttpApp[IO] = Kleisli(req => httpApp.run(req).map(_.putHeaders(Hsts)))
 
   /** Starts every enabled listener concurrently. An HTTPS setup failure (e.g. `keytool` missing) is logged and HTTPS is
     * skipped rather than stopping the application.
@@ -48,11 +57,13 @@ object WebServer {
       Option.when(webui.httpsEnabled)(
         Resource.eval(TlsKeystore.context(webui, configDir).attempt).flatMap {
           case Right(tls) =>
-            builder(webui.httpsPort, httpApp).withTLS(tls).build
+            builder(webui.httpsPort, withHsts(httpApp)).withTLS(tls).build
               .evalTap(_ => IO(logger.info(s"HTTPS server listening on 0.0.0.0:${webui.httpsPort} ($what)")))
               .map(Option(_))
           case Left(err) =>
-            Resource.eval(IO(logger.error(s"HTTPS disabled, unable to set up the TLS keystore: ${err.getMessage}")).as(None))
+            Resource.eval(
+              IO(logger.error(s"HTTPS IS DISABLED: unable to set up the TLS keystore: ${err.getMessage}")).as(None)
+            )
         }
       )
 

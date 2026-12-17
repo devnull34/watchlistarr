@@ -14,6 +14,7 @@ lazy val root = (project in file("."))
     }.taskValue
   )
 
+val angusMailVersion          = "2.0.5"
 val caseInsensitiveVersion    = "1.5.0"
 val catsCoreVersion           = "2.13.0"
 val catsEffectVersion         = "3.7.1"
@@ -45,6 +46,7 @@ libraryDependencies ++= Seq(
   "org.yaml"            % "snakeyaml"            % snakeYamlVersion,
   "com.github.blemale" %% "scaffeine"            % scaffeineVersion,
   "io.circe"           %% "circe-parser"         % circeVersion,
+  "org.eclipse.angus"   % "angus-mail"           % angusMailVersion,
   "org.scalamock"      %% "scalamock"            % scalamockVersion % Test,
   "org.scalatest"      %% "scalatest"            % scalatestVersion % Test
 )
@@ -52,8 +54,11 @@ libraryDependencies ++= Seq(
 enablePlugins(JavaAppPackaging)
 
 ThisBuild / assemblyMergeStrategy := {
-  case "module-info.class"      => MergeStrategy.discard
-  case PathList("META-INF", _*) => MergeStrategy.discard
+  case "module-info.class"                    => MergeStrategy.discard
+  case PathList("META-INF", "services", _*)   => MergeStrategy.filterDistinctLines
+  case PathList("META-INF", f) if f.startsWith("javamail.") || f == "mailcap" || f == "mailcap.default" =>
+    MergeStrategy.filterDistinctLines
+  case PathList("META-INF", _*)               => MergeStrategy.discard
   case x =>
     val oldStrategy = (ThisBuild / assemblyMergeStrategy).value
     oldStrategy(x)

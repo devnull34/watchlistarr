@@ -1,5 +1,5 @@
 import cats.effect._
-import cats.effect.std.{Queue, Random}
+import cats.effect.std.{Queue, Random, Semaphore}
 import cats.syntax.all._
 import configuration.{ConfigReloader, Configuration, ConfigurationUtils, FileAndSystemPropertyReader, NotificationConfiguration}
 import http.HttpClient
@@ -17,6 +17,9 @@ import scala.concurrent.duration._
 object Server extends IOApp {
 
   private val logger = LoggerFactory.getLogger(getClass)
+
+  /** `/healthz` reports 503 when no sync cycle finished for 3 full-sync intervals, but never sooner than this. */
+  private val MinStaleAfter: FiniteDuration = 15.minutes
 
   override protected def reportFailure(err: Throwable): IO[Unit] = err match {
     case _: ClosedChannelException => IO(logger.debug("Suppressing ClosedChannelException error", err))
@@ -47,7 +50,7 @@ object Server extends IOApp {
           )
         }
         bootstrap = ConfigurationUtils.bootstrap(reader)
-        _       <- ConfigReloader.applyLogLevel(bootstrap.logLevel)
+        _       <- ConfigReloader.applyLogging(bootstrap)
         _       <- Health.touch
         metrics <- Metrics.create
         _ <-
@@ -63,15 +66,17 @@ object Server extends IOApp {
     }
   }
 
-  /** Clients shared by every sync cycle. Notifiers are rebuilt per cycle so hot-reloaded settings take effect. */
+  /** Clients shared by every sync cycle. Notifiers are rebuilt per cycle so hot-reloaded settings take effect. Full and
+    * RSS syncs share `syncLock`, so they never download the same libraries or POST the same item concurrently.
+    */
   private final case class SyncServices(httpClient: HttpClient, rawClient: Client[IO]) {
     private val mediaServers = new JellyfinEmbyClient(rawClient)
 
     def runFull(config: Configuration, metrics: Option[Metrics]): IO[Boolean] =
       PlexTokenSync.runFull(config, httpClient, metrics, notifier(config.notifications), mediaServers.fetchFavorites)
 
-    def runRss(config: Configuration, previous: Ref[IO, Set[Item]]): IO[Boolean] =
-      PlexTokenSync.runRss(config, httpClient, previous, None, notifier(config.notifications))
+    def runRss(config: Configuration, previous: Ref[IO, Set[Item]], metrics: Metrics, onDeferred: IO[Unit]): IO[Boolean] =
+      PlexTokenSync.runRss(config, httpClient, previous, Some(metrics), notifier(config.notifications), onDeferred)
 
     def notifier(config: NotificationConfiguration): NotificationService =
       new NotificationService(config, rawClient)
@@ -104,12 +109,13 @@ object Server extends IOApp {
       syncStatus <- Ref.of[IO, SyncStatus](SyncStatus())
       wake       <- Queue.dropping[IO, Unit](1)
       lastRss    <- Ref.of[IO, Set[Item]](Set.empty)
+      syncLock   <- Semaphore[IO](1)
       trigger     = wake.offer(())
       reloader <- ConfigReloader.create(
         configFile,
         configRef,
         httpClient,
-        onApplied = _ => syncStatus.update(_.copy(configError = None)) >> trigger,
+        onApplied = _ => syncStatus.update(_.copy(configError = None)) >> metrics.markAlive >> trigger,
         onFailed = err => syncStatus.update(_.copy(configError = Some(err.message)))
       )
       webRoutes <-
@@ -123,15 +129,18 @@ object Server extends IOApp {
       monitoringRoutes = MetricsServer.dynamicRoutes(
         metrics,
         version,
-        configRef.get.map(c => (c.sonarrInstances.nonEmpty, c.radarrInstances.nonEmpty))
+        configRef.get.map(c => (c.sonarrInstances.nonEmpty, c.radarrInstances.nonEmpty)),
+        configRef.get.map(_.metricsEnabled),
+        configRef.get.map(c => Option.when(c.syncReady)((c.fullSyncInterval * 3).max(MinStaleAfter)))
       )
-      _ <- WebServer.resource(initial.webui, configDir, WebServer.app(monitoringRoutes, webRoutes)).use { _ =>
+      _ <- WebServer.resource(initial.webui, configDir, WebServer.app(monitoringRoutes, webRoutes)).use { servers =>
         val backgroundLoad =
-          ConfigurationUtils.create(FileAndSystemPropertyReader, httpClient).attempt.flatMap {
+          reloader.build(FileAndSystemPropertyReader, ConfigurationUtils.DefaultStartupRetryDelays).attempt.flatMap {
             case Right(loaded) =>
               // A configuration saved from the Web UI meanwhile wins over this (older) startup snapshot
               configRef.modify(current => if (current eq initial) (loaded, true) else (current, false)).flatMap { set =>
-                (syncStatus.update(_.copy(configError = None)) >> trigger).whenA(set)
+                (syncStatus.update(_.copy(configError = None)) >> ConfigReloader.applyLogging(loaded) >>
+                  metrics.markAlive >> trigger).whenA(set)
               }
             case Left(err) =>
               val msg = Option(err.getMessage).getOrElse(err.toString)
@@ -142,7 +151,7 @@ object Server extends IOApp {
         val fullSync: IO[Boolean] = configRef.get.flatMap { c =>
           if (!c.syncReady) IO(logger.debug("Full sync paused: no Sonarr or Radarr instance configured")).as(false)
           else
-            (syncStatus.update(_.copy(running = true)) >> services.runFull(c, Some(metrics))).attempt.flatMap { result =>
+            (syncStatus.update(_.copy(running = true)) >> syncLock.permit.surround(services.runFull(c, Some(metrics)))).attempt.flatMap { result =>
               IO.realTime.flatMap { now =>
                 val (ok, error) = result match {
                   case Right(true)  => (true, None)
@@ -163,10 +172,11 @@ object Server extends IOApp {
 
         val rssSync: IO[Boolean] = configRef.get.flatMap { c =>
           if (!c.syncReady || c.plexConfiguration.plexWatchlistUrls.isEmpty) IO.pure(false)
-          else services.runRss(c, lastRss)
+          else syncLock.permit.surround(services.runRss(c, lastRss, metrics, onDeferred = trigger))
         }
 
         for {
+          _ <- Health.writePorts(servers.map(s => (if (s.isSecure) "https" else "http") -> s.address.getPort))
           _ <- IO(logger.info("No Plex RSS feeds available, RSS sync disabled")).whenA(
             !loadInBackground && initial.plexConfiguration.plexWatchlistUrls.isEmpty
           )

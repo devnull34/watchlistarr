@@ -13,9 +13,10 @@ import notifications.NotificationService
 import org.http4s._
 import org.http4s.circe._
 import org.http4s.dsl.io._
-import org.http4s.headers.`Cache-Control`
+import org.http4s.headers.{`Cache-Control`, `Content-Type`, `Retry-After`}
 import org.http4s.CacheDirective.`no-cache`
 import org.slf4j.LoggerFactory
+import org.typelevel.ci._
 
 /** State of the periodic full sync, shown on the Web UI status page.
   *
@@ -35,6 +36,10 @@ final case class SyncStatus(
 /** Web UI static files and JSON API.
   *
   * `/api/auth/{status,setup,login,logout}` are public; every other `/api` route answers `401` without a valid session.
+  *
+  * CSRF: every state-changing `/api` request must carry `X-Requested-With: XMLHttpRequest` (which a cross-site form or
+  * simple request can't set), send JSON bodies as `application/json`, and, when the browser sends `Origin`, come from
+  * the same host the request was addressed to.
   *
   * @param syncTrigger
   *   requests an immediate full sync without waiting for it
@@ -61,7 +66,24 @@ final class WebRoutes(
 
   private def configRef = reloader.configRef
 
-  def routes: HttpRoutes[IO] = publicApi <+> protectedApi <+> staticRoutes
+  def routes: HttpRoutes[IO] = csrfGuard(publicApi <+> protectedApi) <+> staticRoutes
+
+  /** Rejects state-changing `/api` requests that a browser could have sent cross-site (see the class comment). */
+  private def csrfGuard(routes: HttpRoutes[IO]): HttpRoutes[IO] = Kleisli { (req: Request[IO]) =>
+    val isApi = req.pathInfo.segments.headOption.exists(_.encoded == "api")
+    if (!isApi || SafeMethods.contains(req.method)) routes(req)
+    else
+      csrfViolation(req) match {
+        case Some(reason) =>
+          OptionT.liftF(
+            IO(logger.warn(s"Rejected ${req.method} ${req.pathInfo.renderString}: $reason")) >>
+              IO.pure(Response[IO](Status.Forbidden).withEntity(error(s"Request rejected: $reason")))
+          )
+        case None => routes(req)
+      }
+  }
+
+  private def sessionCookieSecure(req: Request[IO]): Boolean = WebRoutes.isHttps(req)
 
   private def sessionUser(req: Request[IO]): IO[Option[String]] =
     req.cookies.find(_.name == CookieName).flatTraverse(c => auth.verify(c.content))
@@ -73,7 +95,7 @@ final class WebRoutes(
       maxAge = Some(auth.sessionMaxAge.toSeconds),
       path = Some("/"),
       httpOnly = true,
-      secure = req.isSecure.getOrElse(false),
+      secure = sessionCookieSecure(req),
       sameSite = Some(SameSite.Lax)
     )
 
@@ -85,7 +107,7 @@ final class WebRoutes(
       maxAge = Some(0L),
       path = Some("/"),
       httpOnly = true,
-      secure = req.isSecure.getOrElse(false),
+      secure = sessionCookieSecure(req),
       sameSite = Some(SameSite.Lax)
     )
 
@@ -94,29 +116,49 @@ final class WebRoutes(
     case AuthError.InvalidCredentials => IO.pure(Response[IO](Status.Unauthorized).withEntity(error(err.message)))
     case AuthError.Invalid(msg)       => BadRequest(error(msg))
     case AuthError.Unavailable(msg)   => Conflict(error(msg))
+    case AuthError.InvalidSetupToken  => Forbidden(error(err.message))
+    case e: AuthError.TooManyAttempts =>
+      IO.pure(
+        Response[IO](Status.TooManyRequests)
+          .withEntity(error(e.message))
+          .putHeaders(`Retry-After`.unsafeFromLong(e.retryAfterSeconds))
+      )
   }
 
+  /** Decodes a JSON body, which must be sent as `application/json` (not a CORS-safelisted `text/plain`). */
   private def withBody[A: Decoder](req: Request[IO])(f: A => IO[Response[IO]]): IO[Response[IO]] =
-    req.attemptAs[Json].value.flatMap {
-      case Left(_) => BadRequest(error("Request body must be JSON"))
-      case Right(json) =>
-        json.as[A] match {
-          case Left(err) => BadRequest(error(s"Invalid request: ${err.getMessage}"))
-          case Right(a)  => f(a)
-        }
-    }
+    if (!isJson(req)) UnsupportedMediaType(error("Content-Type must be application/json"))
+    else
+      req.attemptAs[Json].value.flatMap {
+        case Left(_) => BadRequest(error("Request body must be JSON"))
+        case Right(json) =>
+          json.as[A] match {
+            case Left(err) => BadRequest(error(s"Invalid request: ${err.getMessage}"))
+            case Right(a)  => f(a)
+          }
+      }
+
+  /** Address used for the login backoff: the TCP peer (forwarded headers are spoofable and not trusted). */
+  private def clientAddress(req: Request[IO]): String = req.remoteAddr.fold("unknown")(_.toUriString)
 
   private val publicApi: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "api" / "auth" / "status" =>
       for {
         init <- auth.initialized
         user <- sessionUser(req)
-        resp <- Ok(Json.obj("initialized" -> init.asJson, "authenticated" -> user.isDefined.asJson, "username" -> user.asJson))
+        resp <- Ok(
+          Json.obj(
+            "initialized"        -> init.asJson,
+            "authenticated"      -> user.isDefined.asJson,
+            "username"           -> user.asJson,
+            "setupTokenRequired" -> (!init).asJson
+          )
+        )
       } yield resp
 
     case req @ POST -> Root / "api" / "auth" / "setup" =>
-      withBody[Credentials](req) { c =>
-        auth.setup(c.username, c.password).flatMap {
+      withBody[SetupRequest](req) { c =>
+        auth.setup(c.username, c.password, c.setupToken.getOrElse("")).flatMap {
           case Left(err)    => authError(err)
           case Right(token) => Ok(Json.obj("username" -> c.username.trim.asJson)).map(_.addCookie(sessionCookie(req, token)))
         }
@@ -124,7 +166,7 @@ final class WebRoutes(
 
     case req @ POST -> Root / "api" / "auth" / "login" =>
       withBody[Credentials](req) { c =>
-        auth.login(c.username, c.password).flatMap {
+        auth.login(c.username, c.password, clientAddress(req)).flatMap {
           case Left(err)    => authError(err)
           case Right(token) => Ok(Json.obj("username" -> c.username.trim.asJson)).map(_.addCookie(sessionCookie(req, token)))
         }
@@ -211,8 +253,8 @@ final class WebRoutes(
       withBody[ConfigDocument](req)(doc => applied(user, reloader.saveDocument(doc)))
 
     case req @ POST -> Root / "api" / "notifications" / "test" =>
-      req.attemptAs[Json].value.flatMap { body =>
-        val channel = body.toOption.flatMap(_.hcursor.get[Option[String]]("channel").toOption.flatten).map(_.trim).filter(_.nonEmpty)
+      withBody[TestRequest](req) { body =>
+        val channel = body.channel.map(_.trim).filter(_.nonEmpty)
         for {
           config  <- configRef.get
           service  = notifier(config.notifications)
@@ -235,6 +277,14 @@ final class WebRoutes(
           case Left(err)                          => authError(err)
           case Right(token)                       => Ok(Json.obj("ok" -> true.asJson)).map(_.addCookie(sessionCookie(req, token)))
         }
+      }
+
+    case req @ POST -> Root / "api" / "auth" / "revoke-all" =>
+      auth.revokeAll().flatMap {
+        case Left(err) => authError(err)
+        case Right(token) =>
+          IO(logger.info(s"All Web UI sessions revoked by $user")) >>
+            Ok(Json.obj("ok" -> true.asJson)).map(_.addCookie(sessionCookie(req, token)))
       }
   }
 
@@ -261,7 +311,7 @@ final class WebRoutes(
     val r = runningWebUi
     r.enabled != next.enabled || r.httpEnabled != next.httpEnabled || r.httpPort != next.httpPort ||
     r.httpsEnabled != next.httpsEnabled || r.httpsPort != next.httpsPort || r.tlsKeystorePath != next.tlsKeystorePath ||
-    r.tlsKeystorePassword != next.tlsKeystorePassword
+    r.tlsKeystorePassword != next.tlsKeystorePassword || r.tlsHostnames != next.tlsHostnames
   }
 
   private def status(user: String): IO[Json] =
@@ -314,16 +364,58 @@ object WebRoutes {
 
   val CookieName = "watchlistarr_session"
 
-  private val Assets    = Set("app.js", "style.css", "logo.png", "icon.png")
-  private val LogLevels = List("ALL", "DEBUG", "INFO", "WARN", "ERROR")
+  /** Header every state-changing `/api` request must carry (sent by `app.js`). */
+  val CsrfHeader      = ci"X-Requested-With"
+  val CsrfHeaderValue = "XMLHttpRequest"
+
+  private val Assets      = Set("app.js", "style.css", "logo.png", "icon.png")
+  private val LogLevels   = List("ALL", "DEBUG", "INFO", "WARN", "ERROR")
+  private val SafeMethods = Set(Method.GET, Method.HEAD, Method.OPTIONS)
 
   final case class Credentials(username: String, password: String)
+  final case class SetupRequest(username: String, password: String, setupToken: Option[String])
   final case class PasswordChange(currentPassword: String, newPassword: String)
   final case class RawConfig(yaml: String)
+  final case class TestRequest(channel: Option[String])
 
   implicit private val credentialsDecoder: Decoder[Credentials]  = deriveDecoder
+  implicit private val setupDecoder: Decoder[SetupRequest]       = deriveDecoder
   implicit private val passwordDecoder: Decoder[PasswordChange] = deriveDecoder
   implicit private val rawDecoder: Decoder[RawConfig]            = deriveDecoder
+  implicit private val testDecoder: Decoder[TestRequest]         = deriveDecoder
+
+  /** HTTPS directly, or behind a TLS-terminating reverse proxy that sets `X-Forwarded-Proto: https`. */
+  def isHttps(req: Request[IO]): Boolean =
+    req.isSecure.getOrElse(false) ||
+      req.headers.get(ci"X-Forwarded-Proto").exists(_.head.value.split(',').headOption.exists(_.trim.equalsIgnoreCase("https")))
+
+  private def isJson(req: Request[IO]): Boolean =
+    req.headers.get[`Content-Type`].exists(_.mediaType == MediaType.application.json)
+
+  /** Why a state-changing request looks cross-site, if it does. */
+  private[web] def csrfViolation(req: Request[IO]): Option[String] = {
+    val header = req.headers.get(CsrfHeader).map(_.head.value)
+    if (!header.exists(_.equalsIgnoreCase(CsrfHeaderValue))) Some(s"missing $CsrfHeader header")
+    else if (req.contentLength.exists(_ > 0) && !isJson(req)) Some("Content-Type must be application/json")
+    else
+      req.headers.get(ci"Origin").map(_.head.value.trim) match {
+        case None => None
+        case Some(origin) =>
+          val originHost = Option(origin).filter(_ != "null").flatMap(o => Uri.fromString(o).toOption).flatMap(_.authority).map(hostPort)
+          val requestHosts = (req.headers.get(ci"X-Forwarded-Host").toList.flatMap(_.head.value.split(',').map(_.trim)) ++
+            req.headers.get(ci"Host").map(_.head.value.trim).toList).map(_.toLowerCase).map(stripDefaultPort)
+          originHost match {
+            case Some(h) if requestHosts.contains(stripDefaultPort(h)) => None
+            case _                                                    => Some(s"Origin $origin does not match the request host")
+          }
+      }
+  }
+
+  private def hostPort(a: Uri.Authority): String =
+    (a.host.renderString + a.port.fold("")(p => s":$p")).toLowerCase
+
+  /** `host:80` / `host:443` compare equal to `host` (browsers omit default ports in `Origin`). */
+  private def stripDefaultPort(hostPort: String): String = hostPort.stripSuffix(":80").stripSuffix(":443")
 
   private def error(message: String): Json = Json.obj("error" -> message.asJson)
 }

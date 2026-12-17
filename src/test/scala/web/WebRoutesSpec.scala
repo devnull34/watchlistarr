@@ -12,6 +12,7 @@ import org.http4s._
 import org.http4s.circe._
 import org.http4s.client.Client
 import org.http4s.dsl.io._
+import org.http4s.implicits._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
@@ -23,6 +24,8 @@ import java.nio.file.Files
 import scala.concurrent.duration._
 
 class WebRoutesSpec extends AnyFlatSpec with Matchers {
+
+  private val SetupToken = "ABCD-EFGH-JKLM-NPQR"
 
   private val initialYaml =
     """webui:
@@ -58,7 +61,7 @@ class WebRoutesSpec extends AnyFlatSpec with Matchers {
     val syncStatus: Ref[IO, SyncStatus]   = Ref.unsafe(SyncStatus())
     val metrics: Metrics                  = Metrics.create.unsafeRunSync()
     val reloader: ConfigReloader          = ConfigReloader.create(configFile, configRef, httpClient).unsafeRunSync()
-    val auth: AuthService                 = AuthService.create(new File(dir, "auth.json").toPath).unsafeRunSync()
+    val auth: AuthService                 = AuthService.create(new File(dir, "auth.json").toPath, setupTokenOverride = Some(SetupToken)).unsafeRunSync()
 
     val routes = new WebRoutes(
       auth,
@@ -81,18 +84,28 @@ class WebRoutesSpec extends AnyFlatSpec with Matchers {
 
     def json(resp: Response[IO]): Json = resp.as[Json].unsafeRunSync()
 
-    def call(method: Method, path: String, body: Option[Json] = None, session: Option[String] = None): Response[IO] = {
-      val base    = Request[IO](method, Uri.unsafeFromString(path))
+    def call(
+        method: Method,
+        path: String,
+        body: Option[Json] = None,
+        session: Option[String] = None,
+        csrf: Boolean = true
+    ): Response[IO] = {
+      val plain   = Request[IO](method, Uri.unsafeFromString(path))
+      val base    = if (csrf) plain.putHeaders(Header.Raw(WebRoutes.CsrfHeader, WebRoutes.CsrfHeaderValue)) else plain
       val withBod = body.fold(base)(base.withEntity(_))
       run(session.fold(withBod)(s => withBod.addCookie(WebRoutes.CookieName, s)))
     }
 
     /** Creates the account and returns the session cookie value. */
     def login(): String = {
-      val resp = call(POST, "/api/auth/setup", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)))
+      val resp = call(POST, "/api/auth/setup", Some(setupBody("admin", "password1")))
       resp.status shouldBe Status.Ok
       resp.cookies.find(_.name == WebRoutes.CookieName).map(_.content).getOrElse(fail("no session cookie"))
     }
+
+    def setupBody(user: String, password: String, token: String = SetupToken): Json =
+      Json.obj("username" -> user.asJson, "password" -> password.asJson, "setupToken" -> token.asJson)
 
     def fileContent: String = new String(Files.readAllBytes(configFile.toPath), StandardCharsets.UTF_8)
   }
@@ -145,23 +158,21 @@ class WebRoutesSpec extends AnyFlatSpec with Matchers {
     f.json(f.call(GET, "/api/auth/status")) shouldBe Json.obj(
       "initialized"   -> false.asJson,
       "authenticated" -> false.asJson,
-      "username"      -> Json.Null
+      "username"      -> Json.Null,
+      "setupTokenRequired" -> true.asJson
     )
 
-    f.call(POST, "/api/auth/setup", Some(Json.obj("username" -> "admin".asJson, "password" -> "123".asJson))).status shouldBe
-      Status.BadRequest
-    f.call(POST, "/api/auth/setup", Some(Json.obj("username" -> "".asJson, "password" -> "password1".asJson))).status shouldBe
-      Status.BadRequest
+    f.call(POST, "/api/auth/setup", Some(f.setupBody("admin", "123"))).status shouldBe Status.BadRequest
+    f.call(POST, "/api/auth/setup", Some(f.setupBody("", "password1"))).status shouldBe Status.BadRequest
 
-    val setup = f.call(POST, "/api/auth/setup", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)))
+    val setup = f.call(POST, "/api/auth/setup", Some(f.setupBody("admin", "password1")))
     setup.status shouldBe Status.Ok
     val cookie = setup.cookies.find(_.name == WebRoutes.CookieName).getOrElse(fail("no cookie"))
     cookie.httpOnly shouldBe true
     cookie.sameSite shouldBe Some(SameSite.Lax)
     cookie.path shouldBe Some("/")
 
-    f.call(POST, "/api/auth/setup", Some(Json.obj("username" -> "x".asJson, "password" -> "password2".asJson))).status shouldBe
-      Status.Conflict
+    f.call(POST, "/api/auth/setup", Some(f.setupBody("x", "password2"))).status shouldBe Status.Conflict
 
     val status = f.json(f.call(GET, "/api/auth/status", session = Some(cookie.content)))
     status.hcursor.get[Boolean]("initialized") shouldBe Right(true)
@@ -370,5 +381,99 @@ class WebRoutesSpec extends AnyFlatSpec with Matchers {
     val failed  = discord.hcursor.downField("results").as[List[Json]].toOption.get
     failed.flatMap(_.hcursor.get[Boolean]("ok").toOption) shouldBe List(false)
     failed.flatMap(_.hcursor.get[String]("error").toOption).head should include("not configured")
+  }
+
+  "Web UI security" should "require the setup token on /api/auth/setup" in {
+    val f = new Fixture()
+    f.call(POST, "/api/auth/setup", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson))).status shouldBe
+      Status.Forbidden
+    f.call(POST, "/api/auth/setup", Some(f.setupBody("admin", "password1", token = "WRONG"))).status shouldBe Status.Forbidden
+    f.json(f.call(GET, "/api/auth/status")).hcursor.get[Boolean]("initialized") shouldBe Right(false)
+    f.call(POST, "/api/auth/setup", Some(f.setupBody("admin", "password1"))).status shouldBe Status.Ok
+    f.json(f.call(GET, "/api/auth/status")).hcursor.get[Boolean]("setupTokenRequired") shouldBe Right(false)
+  }
+
+  it should "reject state-changing /api requests without the CSRF header, with a foreign Origin or a non-JSON body" in {
+    val f = new Fixture()
+    val s = f.login()
+
+    f.call(POST, "/api/sync/trigger", session = Some(s), csrf = false).status shouldBe Status.Forbidden
+    f.call(POST, "/api/auth/login", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)), csrf = false)
+      .status shouldBe Status.Forbidden
+    f.call(PUT, "/api/config/raw", Some(Json.obj("yaml" -> "x: 1".asJson)), Some(s), csrf = false).status shouldBe Status.Forbidden
+
+    def withHeaders(req: Request[IO], headers: (String, String)*): Request[IO] =
+      req.putHeaders(headers.map { case (k, v) => Header.Raw(CIString(k), v): Header.ToRaw }: _*)
+    def trigger(headers: (String, String)*): Status =
+      f.run(
+        withHeaders(Request[IO](POST, uri"/api/sync/trigger"), (("X-Requested-With" -> "XMLHttpRequest") +: headers): _*)
+          .addCookie(WebRoutes.CookieName, s)
+      ).status
+
+    trigger("Host" -> "watchlistarr.lan:9090", "Origin" -> "http://evil.lan:9090") shouldBe Status.Forbidden
+    trigger("Host" -> "watchlistarr.lan:9090", "Origin" -> "null") shouldBe Status.Forbidden
+    trigger("Host" -> "watchlistarr.lan:9090", "Origin" -> "http://watchlistarr.lan:9090") shouldBe Status.Accepted
+    trigger("Host" -> "127.0.0.1:9090", "X-Forwarded-Host" -> "wl.example.com", "Origin" -> "https://wl.example.com") shouldBe
+      Status.Accepted
+    trigger("Host" -> "wl.example.com:443", "Origin" -> "https://wl.example.com") shouldBe Status.Accepted
+    f.triggers.get.unsafeRunSync() shouldBe 3
+
+    // A text/plain body (what a cross-site form can send) is rejected even with the header
+    val textPlain = f.run(
+      withHeaders(Request[IO](PUT, uri"/api/config/raw").withEntity("""{"yaml":"x: 1"}"""), "X-Requested-With" -> "XMLHttpRequest")
+        .addCookie(WebRoutes.CookieName, s)
+    )
+    textPlain.status shouldBe Status.Forbidden
+    f.fileContent shouldBe initialYaml
+
+    // Reads stay simple GETs
+    f.call(GET, "/api/status", session = Some(s), csrf = false).status shouldBe Status.Ok
+  }
+
+  it should "answer 429 with Retry-After once a client keeps failing to log in" in {
+    val f = new Fixture()
+    f.login()
+    val bad = Json.obj("username" -> "admin".asJson, "password" -> "nope-nope".asJson)
+    (0 to AuthService.FreeAttempts).foreach(_ => f.call(POST, "/api/auth/login", Some(bad)).status shouldBe Status.Unauthorized)
+    val locked = f.call(POST, "/api/auth/login", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)))
+    locked.status shouldBe Status.TooManyRequests
+    locked.headers.get(CIString("Retry-After")).isDefined shouldBe true
+  }
+
+  it should "sign out every session with /api/auth/revoke-all" in {
+    val f     = new Fixture()
+    val first = f.login()
+    val other = f.call(POST, "/api/auth/login", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)))
+      .cookies.find(_.name == WebRoutes.CookieName).map(_.content).getOrElse(fail("no cookie"))
+
+    f.call(POST, "/api/auth/revoke-all").status shouldBe Status.Unauthorized
+    val revoked = f.call(POST, "/api/auth/revoke-all", session = Some(first))
+    revoked.status shouldBe Status.Ok
+    val fresh = revoked.cookies.find(_.name == WebRoutes.CookieName).map(_.content).getOrElse(fail("no cookie"))
+
+    f.call(GET, "/api/status", session = Some(first)).status shouldBe Status.Unauthorized
+    f.call(GET, "/api/status", session = Some(other)).status shouldBe Status.Unauthorized
+    f.call(GET, "/api/status", session = Some(fresh)).status shouldBe Status.Ok
+  }
+
+  it should "mark the cookie Secure and send HSTS behind an HTTPS reverse proxy only" in {
+    val f = new Fixture()
+    val req = Request[IO](POST, uri"/api/auth/setup")
+      .withEntity(f.setupBody("admin", "password1"))
+      .putHeaders(Header.Raw(WebRoutes.CsrfHeader, WebRoutes.CsrfHeaderValue), Header.Raw(CIString("X-Forwarded-Proto"), "https"))
+    val resp = f.run(req)
+    resp.status shouldBe Status.Ok
+    resp.cookies.find(_.name == WebRoutes.CookieName).map(_.secure) shouldBe Some(true)
+    resp.headers.get(CIString("Strict-Transport-Security")).map(_.head.value) shouldBe Some("max-age=31536000")
+
+    val plain = f.call(GET, "/")
+    plain.headers.get(CIString("Strict-Transport-Security")) shouldBe None
+    val login = f.call(POST, "/api/auth/login", Some(Json.obj("username" -> "admin".asJson, "password" -> "password1".asJson)))
+    login.cookies.find(_.name == WebRoutes.CookieName).map(_.secure) shouldBe Some(false)
+  }
+
+  it should "add HSTS to every response of the HTTPS listener" in {
+    val app = WebServer.withHsts(HttpApp[IO](_ => IO.pure(Response[IO](Status.Ok))))
+    app.run(Request[IO](GET, uri"/healthz")).unsafeRunSync().headers.get(CIString("Strict-Transport-Security")).isDefined shouldBe true
   }
 }

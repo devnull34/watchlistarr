@@ -46,33 +46,48 @@ object Item {
 
   val DefaultSource = "plex"
 
-  def normalizeTitle(title: String): String =
-    title.toLowerCase.replaceAll("[^a-z0-9]", "")
+  /** Lowercase ASCII letters and digits only (same as `toLowerCase.replaceAll("[^a-z0-9]", "")`, without a regex). */
+  def normalizeTitle(title: String): String = {
+    val lower = title.toLowerCase
+    val sb    = new java.lang.StringBuilder(lower.length)
+    var i     = 0
+    while (i < lower.length) {
+      val c = lower.charAt(i)
+      if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) sb.append(c)
+      i += 1
+    }
+    sb.toString
+  }
 
   /** Merges items of the same category and source that share any canonical external ID (e.g. the same movie found in the self
     * watchlist, a friend's watchlist and an RSS feed), so it is only sent to Sonarr/Radarr once. Items from different sources are kept apart so
     * each can be routed by its source; the library fold in the sync still prevents double adds. GUIDs, genres and
     * requesting users are unioned. Items without canonical IDs are kept as-is.
+    *
+    * Linear time: every `(category, source, canonical id)` points at the earliest group containing it, so each item is
+    * merged with a hash lookup per ID instead of a scan over all groups.
     */
-  def deduplicate(items: Iterable[Item]): List[Item] =
-    items
-      .foldLeft(Vector.empty[Item]) { (acc, item) =>
-        val ids = item.canonicalIds
-        acc.indexWhere { other =>
-          other.category == item.category && other.source == item.source && ids.nonEmpty && other.canonicalIds.exists(ids)
-        } match {
-          case -1 => acc :+ item
-          case i =>
-            val other = acc(i)
-            acc.updated(
-              i,
-              other.copy(
-                guids = (other.guids ++ item.guids).distinct,
-                genres = (other.genres ++ item.genres).distinct,
-                users = other.users ++ item.users
-              )
-            )
-        }
+  def deduplicate(items: Iterable[Item]): List[Item] = {
+    val groups = scala.collection.mutable.ArrayBuffer.empty[Item]
+    val index  = scala.collection.mutable.HashMap.empty[(String, String, String), Int]
+
+    items.foreach { item =>
+      val keys = item.canonicalIds.toList.map(id => (item.category, item.source, id))
+      keys.flatMap(index.get).minOption match {
+        case None =>
+          groups += item
+          val i = groups.size - 1
+          keys.foreach(k => index.update(k, i))
+        case Some(i) =>
+          val other = groups(i)
+          groups(i) = other.copy(
+            guids = (other.guids ++ item.guids).distinct,
+            genres = (other.genres ++ item.genres).distinct,
+            users = other.users ++ item.users
+          )
+          keys.foreach(k => index.update(k, index.get(k).fold(i)(math.min(_, i))))
       }
-      .toList
+    }
+    groups.toList
+  }
 }

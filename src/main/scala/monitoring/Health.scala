@@ -25,4 +25,18 @@ object Health {
       else Files.createFile(file)
       ()
     }.handleErrorWith(err => IO(logger.debug(s"Unable to update health marker $file: $err")))
+
+  /** Where the active listeners are recorded for `healthcheck.sh`, so ports set in config.yaml / the Web UI are probed
+    * too: `WATCHLISTARR_HEALTH_PORT_FILE`, default `/tmp/watchlistarr-health-port`.
+    */
+  private lazy val portFile: Path =
+    Paths.get(sys.env.getOrElse("WATCHLISTARR_HEALTH_PORT_FILE", "/tmp/watchlistarr-health-port"))
+
+  /** Writes one `<scheme> <port>` line per listener (e.g. `http 9090`), HTTP first. */
+  def writePorts(listeners: List[(String, Int)]): IO[Unit] =
+    IO.blocking {
+      val content = listeners.sortBy(_._1).map { case (scheme, port) => s"$scheme $port\n" }.mkString
+      Files.write(portFile, content.getBytes(java.nio.charset.StandardCharsets.UTF_8))
+      ()
+    }.handleErrorWith(err => IO(logger.debug(s"Unable to write health port file $portFile: $err")))
 }

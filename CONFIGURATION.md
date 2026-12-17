@@ -16,16 +16,15 @@ nightly) and Radarr v5/v6/v7+.
 ## Docker
 
 ```bash
-docker run -e SONARR_API_KEY=YOUR_API_KEY -e RADARR_API_KEY=YOUR_API_KEY -e PLEX_TOKEN=YOUR_PLEX_TOKEN nylonee/watchlistarr
+docker run -e SONARR_API_KEY=YOUR_API_KEY -e RADARR_API_KEY=YOUR_API_KEY -e PLEX_TOKEN=YOUR_PLEX_TOKEN ghcr.io/devnull34/watchlistarr:latest
 ```
-Note: If you are adding new environment variables or other configuration, add it before the `nylonee/watchlistarr` part
+Note: If you are adding new environment variables or other configuration, add it before the `ghcr.io/devnull34/watchlistarr` part
 
 ### Docker-compose variant
-```
-version: '3.8'
+```yaml
 services:
   watchlistarr:
-    image: nylonee/watchlistarr
+    image: ghcr.io/devnull34/watchlistarr:latest
     environment:
       SONARR_API_KEY: YOUR_API_KEY
       RADARR_API_KEY: YOUR_API_KEY
@@ -44,19 +43,25 @@ docker run \
   -e SONARR_API_KEY=YOUR_API_KEY \
   -e RADARR_API_KEY=YOUR_API_KEY \
   -e PLEX_TOKEN=YOUR_PLEX_TOKEN \
-  nylonee/watchlistarr
+  ghcr.io/devnull34/watchlistarr:latest
 ```
 
 For the rest of the guide, we will use breaklines, but please make sure that you are using a console that's compatible with the \ breakline. If your console does not support \, then either use the full line config, or look up what your console treats as a breakline.
 
-Docker tag options:
+Docker tag options (published to the GitHub Container Registry):
 
-* `latest` - Stable version, follows the Releases
-* `beta` - Beta version, follows the main branch
-* `alpha` - Experimental version, follows the latest successful PR build
+* `latest` - built from the `main` branch of [devnull34/watchlistarr](https://github.com/devnull34/watchlistarr)
+* `sha-<commit>` - an immutable build of a specific commit
+
+Optional container settings:
+
+* `PUID` / `PGID` - run as this user/group instead of root (`/app/config` is `chown`ed to it at start)
+* `WEBUI_ENABLED=true` - enable the Web UI on port 9090. The first account needs the one-time setup token printed in the
+  logs (`docker logs watchlistarr`), or set `WEBUI_SETUP_TOKEN` to choose it
+* `JAVA_TOOL_OPTIONS` - replaces the lean JVM defaults (`-Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m -XX:+UseSerialGC`)
 
 ### Enabling debug mode
-Sometimes, you'll need more information from the app. To enable debug mode in Docker, add the following code to your command before the `nylonee/watchlistarr`:
+Sometimes, you'll need more information from the app. To enable debug mode in Docker, add the following code to your command before the `ghcr.io/devnull34/watchlistarr`:
 ```bash
 -e LOG_LEVEL=DEBUG
 ```
@@ -68,7 +73,7 @@ docker run \
   -e RADARR_API_KEY=YOUR_API_KEY \
   -e PLEX_TOKEN=YOUR_PLEX_TOKEN \
   -e LOG_LEVEL=DEBUG \
-  nylonee/watchlistarr
+  ghcr.io/devnull34/watchlistarr:latest
 ```
 
 
@@ -97,7 +102,7 @@ docker run \
   -e RADARR_API_KEY=YOUR_API_KEY \
   -e PLEX_TOKEN=YOUR_PLEX_TOKEN \
   -v config:/app/config \
-  nylonee/watchlistarr
+  ghcr.io/devnull34/watchlistarr:latest
 ```
 
 This tells Docker that you have a file called `config` on your computer, that you'd like to point to the application's `app/config` location.
@@ -150,19 +155,17 @@ Then your Docker command can be simplified to:
 ```bash
 docker run \
   -v config:/app/config \
-  nylonee/watchlistarr
+  ghcr.io/devnull34/watchlistarr:latest
 ```
 
 #### Docker Environment Variable Configuration
 If the above config file is proving difficult to implement, the alternative way is to use Environment Variables to configure your application.
 
-Let's modify the SONARR URL as an example. The full list of possible Environment Variables are in [this file](https://github.com/nylonee/watchlistarr/blob/main/docker/entrypoint.sh).
+Let's modify the SONARR URL as an example. The full list of possible Environment Variables are in [this file](https://github.com/devnull34/watchlistarr/blob/main/docker/entrypoint.sh) (and in the README).
 
-The code block that we're looking for is:
+The line that we're looking for in its `MAPPINGS` table is:
 ```bash
-if [ -n "$SONARR_BASE_URL" ]; then
-  CMD+=("-Dsonarr.baseUrl=$SONARR_BASE_URL")
-fi
+  SONARR_BASE_URL=sonarr.baseUrl
 ```
 
 This tells Docker to take an environment variable called `SONARR_BASE_URL`, and convert it into a Java property that the application can understand (called `sonarr.baseUrl`). This directly translates into a line that you can add to your docker command:
@@ -170,7 +173,7 @@ This tells Docker to take an environment variable called `SONARR_BASE_URL`, and 
 -e SONARR_BASE_URL=http://192.168.1.12:8989
 ```
 
-If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/nylonee/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/nylonee/watchlistarr/blob/decd2278178460c6841fcb78eaa19977bd686b13/src/main/resources/config-template.yaml#L18), the line says:
+If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml), the line says:
 ```yaml
 #  baseUrl: "127.0.0.1:8989" # Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "127.0.0.1:8989"
 ```
@@ -181,19 +184,19 @@ From this, you know that the default is `127.0.0.1:8989` if you don't specify th
 
 ### Running the Java command
 
-Running this using native java requires the fat jar, download the latest from the [Releases](https://github.com/nylonee/watchlistarr/releases) tab, and run:
+Running this using native java (Java 25) requires the fat jar. Build it with `sbt assembly` (output in `target/scala-2.13/`, rename it to `watchlistarr.jar`) or download one from the [Releases](https://github.com/devnull34/watchlistarr/releases) tab when available, and run:
 
 ```bash
 java "-Dsonarr.apikey=YOUR_API_KEY"\
   "-Dradarr.apikey=YOUR_API_KEY"\
   "-Dplex.token=YOUR_PLEX_TOKEN"\
-  -Xmx100m\
+  -Xmx192m\
   -jar watchlistarr.jar
 ```
 
 Note: The use of breaklines (`\`) is supported by certain consoles. If the above command doesn't work for you, try removing the breakines and putting the entire command on one line:
 ```bash
-java "-Dsonarr.apikey=YOUR_API_KEY" "-Dradarr.apikey=YOUR_API_KEY" "-Dplex.token=YOUR_PLEX_TOKEN" -Xmx100m -jar watchlistarr.jar
+java "-Dsonarr.apikey=YOUR_API_KEY" "-Dradarr.apikey=YOUR_API_KEY" "-Dplex.token=YOUR_PLEX_TOKEN" -Xmx192m -jar watchlistarr.jar
 ```
 
 Note: Different versions of Java and console and Operating Systems read the properties differently, if the above isn't working, try a few variants with and without quotation marks, for example:
@@ -213,19 +216,17 @@ The recommended way is to use the config.yaml file (there should be one generate
 
 If you'd like to provide a `config.yaml` file from a different location than the local directory, you can provide the location using `configPath`. For example:
 ```bash
-java "-DconfigPath=config/config.yaml" -Xmx100m -jar watchlistarr.jar
+java "-DconfigPath=config/config.yaml" -Xmx192m -jar watchlistarr.jar
 ```
 
 #### Providing Java properties directly
 The second way to configure a Java application is to provide properties directly.
 
-Let's modify the SONARR URL as an example. The full list of possible java properties are in [this file](https://github.com/nylonee/watchlistarr/blob/main/docker/entrypoint.sh).
+Let's modify the SONARR URL as an example. The full list of possible java properties are in [this file](https://github.com/devnull34/watchlistarr/blob/main/docker/entrypoint.sh).
 
-The code block that we're looking for is:
+The line that we're looking for in its `MAPPINGS` table is:
 ```bash
-if [ -n "$SONARR_BASE_URL" ]; then
-  CMD+=("-Dsonarr.baseUrl=$SONARR_BASE_URL")
-fi
+  SONARR_BASE_URL=sonarr.baseUrl
 ```
 This is a script (used only for Docker unfortunately) that turns Docker environment variables into Java properties. 
 
@@ -234,7 +235,7 @@ Usually, `$SONARR_BASE_URL` is provided by Docker in this script. However since 
 "-Dsonarr.baseUrl=http://192.168.1.12:8989"
 ```
 
-If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/nylonee/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/nylonee/watchlistarr/blob/decd2278178460c6841fcb78eaa19977bd686b13/src/main/resources/config-template.yaml#L18), the line says:
+If you are unsure of what a configuration does, the best place to look is in the [config.yaml template file](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml). For example for [sonarr base url](https://github.com/devnull34/watchlistarr/blob/main/src/main/resources/config-template.yaml), the line says:
 ```yaml
 #  baseUrl: "127.0.0.1:8989" # Base URL for Sonarr, including the 'http' and port and any configured urlbase. DEFAULT: "127.0.0.1:8989"
 ```
@@ -248,7 +249,7 @@ can be done using a .bat file with the following contents:
 
 ```
 @ECHO OFF
-java -Dsonarr.apikey=YOUR_API_KEY -Dradarr.apikey=YOUR_API_KEY -Dplex.token=YOUR_PLEX_TOKEN -Xmx100m -jar watchlistarr.jar
+java -Dsonarr.apikey=YOUR_API_KEY -Dradarr.apikey=YOUR_API_KEY -Dplex.token=YOUR_PLEX_TOKEN -Xmx192m -jar watchlistarr.jar
 ```
 
 Save this file in the same directory as the .jar file, then create a shortcut to this .bat file and place it in the

@@ -37,7 +37,7 @@ input[type=text], input[type=password], input[type=number], input[type=url], sel
   background: var(--input); color: var(--text); border: 1px solid var(--border); border-radius: 3px;
   padding: 6px 8px; font: inherit; font-size: 13px; width: 100%;
 }
-label.inline select { width: auto; }
+label.inline select, .toolbar select { width: auto; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
 input[type=checkbox] { accent-color: var(--accent); width: 14px; height: 14px; margin: 0; }
 textarea { resize: vertical; min-height: 60px; }
@@ -128,3 +128,4 @@ ul.plain li:last-child { border-bottom: none; }
   .tabs { width: 100%; overflow-x: auto; height: 36px; }
   .row2, .row3 { grid-template-columns: 1fr; }
 }
+#sessions-card .btn { margin-top: 4px; }

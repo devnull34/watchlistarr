@@ -82,7 +82,33 @@ final case class NotificationsDoc(
     onMovieAdded: Boolean = true,
     onSeriesAdded: Boolean = true,
     onError: Boolean = true,
-    onTokenExpired: Boolean = true
+    onTokenExpired: Boolean = true,
+    ntfyToken: String = "",
+    ntfyUsername: String = "",
+    ntfyPassword: String = "",
+    telegram: TelegramDoc = TelegramDoc(),
+    pushover: PushoverDoc = PushoverDoc(),
+    pushbullet: PushbulletDoc = PushbulletDoc(),
+    email: EmailDoc = EmailDoc()
+)
+
+final case class TelegramDoc(botToken: String = "", chatId: String = "", disableNotification: Boolean = false)
+
+/** `priority` is kept as text so "unset" (Pushover's default) stays distinguishable from 0. */
+final case class PushoverDoc(appToken: String = "", userKey: String = "", priority: String = "", sound: String = "", device: String = "")
+
+final case class PushbulletDoc(accessToken: String = "", channelTag: String = "", deviceIden: String = "")
+
+/** `port` 0 means the default for the chosen security (465 for TLS, else 587). */
+final case class EmailDoc(
+    host: String = "",
+    port: Int = 0,
+    tls: Boolean = false,
+    starttls: Boolean = true,
+    username: String = "",
+    password: String = "",
+    from: String = "",
+    to: List[String] = Nil
 )
 
 final case class WebUiDoc(
@@ -92,7 +118,8 @@ final case class WebUiDoc(
     httpsEnabled: Boolean = false,
     httpsPort: Int = 9443,
     tlsKeystorePath: String = "",
-    tlsKeystorePassword: String = ""
+    tlsKeystorePassword: String = "",
+    tlsHostnames: List[String] = Nil
 )
 
 final case class LogDoc(level: String = "", format: String = "")
@@ -105,6 +132,10 @@ object ConfigDocument {
   implicit val arrCodec: Codec[ArrInstanceDoc]             = deriveConfiguredCodec
   implicit val mediaCodec: Codec[MediaServerDoc]           = deriveConfiguredCodec
   implicit val plexCodec: Codec[PlexDoc]                   = deriveConfiguredCodec
+  implicit val telegramCodec: Codec[TelegramDoc]           = deriveConfiguredCodec
+  implicit val pushoverCodec: Codec[PushoverDoc]           = deriveConfiguredCodec
+  implicit val pushbulletCodec: Codec[PushbulletDoc]       = deriveConfiguredCodec
+  implicit val emailCodec: Codec[EmailDoc]                 = deriveConfiguredCodec
   implicit val notificationsCodec: Codec[NotificationsDoc] = deriveConfiguredCodec
   implicit val webUiCodec: Codec[WebUiDoc]                 = deriveConfiguredCodec
   implicit val logCodec: Codec[LogDoc]                     = deriveConfiguredCodec
@@ -201,7 +232,40 @@ object ConfigDocument {
         onMovieAdded = bool(Keys.notificationsOnMovieAdded, default = true),
         onSeriesAdded = bool(Keys.notificationsOnSeriesAdded, default = true),
         onError = bool(Keys.notificationsOnError, default = true),
-        onTokenExpired = bool(Keys.notificationsOnTokenExpired, default = true)
+        onTokenExpired = bool(Keys.notificationsOnTokenExpired, default = true),
+        ntfyToken = str(Keys.notificationsNtfyToken),
+        ntfyUsername = str(Keys.notificationsNtfyUsername),
+        ntfyPassword = str(Keys.notificationsNtfyPassword),
+        telegram = TelegramDoc(
+          botToken = str(Keys.telegramBotToken),
+          chatId = str(Keys.telegramChatId),
+          disableNotification = bool(Keys.telegramDisableNotification, default = false)
+        ),
+        pushover = PushoverDoc(
+          appToken = str(Keys.pushoverAppToken),
+          userKey = str(Keys.pushoverUserKey),
+          priority = str(Keys.pushoverPriority),
+          sound = str(Keys.pushoverSound),
+          device = str(Keys.pushoverDevice)
+        ),
+        pushbullet = PushbulletDoc(
+          accessToken = str(Keys.pushbulletAccessToken),
+          channelTag = str(Keys.pushbulletChannelTag),
+          deviceIden = str(Keys.pushbulletDeviceIden)
+        ),
+        email = {
+          val tls = bool(Keys.emailTls, default = false)
+          EmailDoc(
+            host = str(Keys.emailHost),
+            port = int(Keys.emailPort, 0),
+            tls = tls,
+            starttls = bool(Keys.emailStarttls, default = !tls),
+            username = str(Keys.emailUsername),
+            password = str(Keys.emailPassword),
+            from = str(Keys.emailFrom),
+            to = list(Keys.emailTo)
+          )
+        }
       ),
       webui = WebUiDoc(
         enabled = bool(Keys.webuiEnabled, defaults.enabled),
@@ -210,7 +274,8 @@ object ConfigDocument {
         httpsEnabled = bool(Keys.webuiHttpsEnabled, defaults.httpsEnabled),
         httpsPort = int(Keys.webuiHttpsPort, defaults.httpsPort),
         tlsKeystorePath = str(Keys.webuiTlsKeystorePath),
-        tlsKeystorePassword = str(Keys.webuiTlsKeystorePassword)
+        tlsKeystorePassword = str(Keys.webuiTlsKeystorePassword),
+        tlsHostnames = list(Keys.webuiTlsHostnames)
       ),
       log = LogDoc(level = str(Keys.logLevel), format = str(Keys.logFormat))
     )
@@ -263,6 +328,46 @@ object ConfigDocument {
           n.put("onSeriesAdded", Boolean.box(doc.notifications.onSeriesAdded))
           n.put("onError", Boolean.box(doc.notifications.onError))
           n.put("onTokenExpired", Boolean.box(doc.notifications.onTokenExpired))
+          putStr(n, "ntfyToken", doc.notifications.ntfyToken)
+          putStr(n, "ntfyUsername", doc.notifications.ntfyUsername)
+          putStr(n, "ntfyPassword", doc.notifications.ntfyPassword)
+
+          val tg = section(n, "telegram")
+          putStr(tg, "botToken", doc.notifications.telegram.botToken)
+          putStr(tg, "chatId", doc.notifications.telegram.chatId)
+          putFlag(tg, "disableNotification", doc.notifications.telegram.disableNotification)
+          if (tg.isEmpty) n.remove("telegram")
+
+          val po = section(n, "pushover")
+          putStr(po, "appToken", doc.notifications.pushover.appToken)
+          putStr(po, "userKey", doc.notifications.pushover.userKey)
+          doc.notifications.pushover.priority.trim.toIntOption match {
+            case Some(p) => po.put("priority", Int.box(p))
+            case None    => po.remove("priority")
+          }
+          putStr(po, "sound", doc.notifications.pushover.sound)
+          putStr(po, "device", doc.notifications.pushover.device)
+          if (po.isEmpty) n.remove("pushover")
+
+          val pb = section(n, "pushbullet")
+          putStr(pb, "accessToken", doc.notifications.pushbullet.accessToken)
+          putStr(pb, "channelTag", doc.notifications.pushbullet.channelTag)
+          putStr(pb, "deviceIden", doc.notifications.pushbullet.deviceIden)
+          if (pb.isEmpty) n.remove("pushbullet")
+
+          val e     = doc.notifications.email
+          val email = section(n, "email")
+          putStr(email, "host", e.host)
+          if (e.port > 0) email.put("port", Int.box(e.port)) else email.remove("port")
+          putStr(email, "username", e.username)
+          putStr(email, "password", e.password)
+          putStr(email, "from", e.from)
+          putList(email, "to", e.to)
+          if (email.isEmpty) n.remove("email")
+          else {
+            email.put("tls", Boolean.box(e.tls))
+            email.put("starttls", Boolean.box(e.starttls))
+          }
 
           val w = section(root, "webui")
           w.put("enabled", Boolean.box(doc.webui.enabled))
@@ -272,6 +377,7 @@ object ConfigDocument {
           w.put("httpsPort", Int.box(doc.webui.httpsPort))
           putStr(w, "tlsKeystorePath", doc.webui.tlsKeystorePath)
           putStr(w, "tlsKeystorePassword", doc.webui.tlsKeystorePassword)
+          putList(w, "tlsHostnames", doc.webui.tlsHostnames)
 
           val l = section(root, "log")
           putStr(l, "level", doc.log.level)
@@ -305,6 +411,13 @@ object ConfigDocument {
       missingKey("Radarr", doc.radarrInstances.map(i => i.name -> i.apikey)),
       missingKey("Jellyfin", doc.jellyfinInstances.map(i => i.name -> i.apikey)),
       missingKey("Emby", doc.embyInstances.map(i => i.name -> i.apikey)),
+      Option(doc.notifications.pushover.priority.trim).filter(_.nonEmpty).flatMap { p =>
+        if (p.toIntOption.exists(v => v >= -2 && v <= 2)) None else Some("Pushover priority must be between -2 and 2")
+      },
+      if (doc.notifications.email.port < 0 || doc.notifications.email.port > 65535) Some("SMTP port must be between 1 and 65535")
+      else None,
+      if (doc.notifications.email.tls && doc.notifications.email.starttls) Some("Choose either SMTP TLS or STARTTLS, not both")
+      else None,
       if ((doc.sonarrInstances ++ doc.radarrInstances).size + (doc.jellyfinInstances ++ doc.embyInstances).size > Keys.MaxInstances * 4)
         Some("Too many instances")
       else None
@@ -363,6 +476,10 @@ object ConfigDocument {
 
   private def putStr(m: util.Map[String, Object], key: String, value: String): Unit =
     if (value.trim.isEmpty) m.remove(key) else { m.put(key, value.trim); () }
+
+  /** Writes `true`, removes the key for `false` (the default), so unused sections stay empty. */
+  private def putFlag(m: util.Map[String, Object], key: String, value: Boolean): Unit =
+    if (value) { m.put(key, Boolean.box(true)); () } else { m.remove(key); () }
 
   private def putList(m: util.Map[String, Object], key: String, values: List[String]): Unit = {
     val clean = values.map(_.trim).filter(_.nonEmpty)

@@ -2,6 +2,49 @@
 
 ## Unreleased
 
+### Web UI security (setup token, CSRF, rate limiting, sessions, TLS)
+- **One-time setup token.** While `config/auth.json` doesn't exist, a random `XXXX-XXXX-XXXX-XXXX` token is printed in
+  a banner in the logs at startup (or taken from `WEBUI_SETUP_TOKEN`). `POST /api/auth/setup` and the first-run form
+  require it, so whoever reaches the port first can no longer claim the admin account.
+- **CSRF protection.** State-changing `/api` requests need `X-Requested-With: XMLHttpRequest`, JSON bodies must be
+  `application/json` (`415`/`403` otherwise, no more `text/plain` bodies), and a browser `Origin` must match `Host` /
+  `X-Forwarded-Host`. `app.js` sends the header on every request.
+- **Login rate limiting.** At most 2 concurrent PBKDF2 hashes (`Semaphore(2)`) and per-client exponential backoff after
+  3 failed logins (1 s doubling up to 15 min, `429` + `Retry-After`).
+- **Session revocation.** `auth.json` gains a `sessionEpoch` (older files load as epoch 0) embedded in every session
+  token. `POST /api/auth/revoke-all` and the **Sign out everywhere** button invalidate all sessions immediately.
+- **TLS.** The generated self-signed certificate's SAN now includes this host's name and IP plus `webui.tlsHostnames`
+  (`WEBUI_TLS_HOSTNAMES`). A configured `webui.tlsKeystorePath` that doesn't exist is an error instead of being
+  generated. HTTPS responses send `Strict-Transport-Security`, and `X-Forwarded-Proto: https` marks the session cookie
+  `Secure` behind a TLS-terminating reverse proxy.
+
+### Notifications: fixes and four new channels
+- **Telegram** (`botToken`, `chatId`, `disableNotification`), **Pushover** (`appToken`, `userKey`, `priority`, `sound`,
+  `device`), **Pushbullet** (`accessToken`, `channelTag`, `deviceIden`) and **Email/SMTP** (`host`, `port`, `tls` /
+  `starttls`, `username`, `password`, `from`, `to`; via Eclipse Angus Mail 2.0.5). All are editable in the Web UI
+  Settings, mapped to environment variables and included in **Test Notifications** (all channels or one).
+- **ntfy** now uses the JSON publish API (`POST /` with `topic`, `title`, `message`), so non-ASCII titles work, and
+  supports `ntfyToken` (Bearer) or `ntfyUsername` / `ntfyPassword` (Basic).
+- **Gotify** sends the app token in the `X-Gotify-Key` header instead of `?token=` in the URL.
+- Delivery errors are sanitized: URL paths/queries, user info and every configured secret are masked before logging.
+- Messages name the actual target instance; the legacy single instance is shown by its host instead of `default`.
+
+### Operations (Batch 1)
+- **`/healthz` degraded state.** Rejected Plex tokens report `degraded` with `200`; `503` only when no sync cycle
+  finished for 3 full-sync intervals (at least 15 min). The healthcheck reads the active listeners from
+  `/tmp/watchlistarr-health-port`, with a 4-minute start period.
+- **`PUID` / `PGID`.** The container `chown`s `/app/config` and runs as that user via `su-exec`.
+- **Lean JVM defaults** through `JAVA_TOOL_OPTIONS`: `-Xms32m -Xmx192m -XX:MaxMetaspaceSize=96m -XX:+UseSerialGC
+  -XX:+ExitOnOutOfMemoryError` (set `JAVA_TOOL_OPTIONS` to replace them). This supersedes the `MaxRAMPercentage=75` /
+  G1 defaults described below.
+- O(1) library index per instance, coordinated full/RSS syncs, minimum 10 s RSS interval, and a fixed config reloader.
+
+### Templates and docs
+- `config-template.yaml`: `run.once` (was the unused `run.runOnce`, uncommented), `metrics:` moved out of the Plex
+  section, `plex.fullSyncInterval` example, `log:` section, `routing.sources` / `users` examples and every notification
+  channel.
+- `CONFIGURATION.md` points at `ghcr.io/devnull34/watchlistarr` and this repository.
+
 ### Multi-instance Sonarr/Radarr and routing
 - `sonarrInstances` / `radarrInstances` lists (up to 32 each) next to the legacy `sonarr:` / `radarr:` blocks and
   environment variables. Every instance is probed at startup and resolves its own profiles, root folders and tags.
@@ -16,7 +59,7 @@
 - Jellyfin/Emby favorites keep syncing while every Plex token is rejected.
 
 ### Notifications
-- Discord, Slack, generic JSON webhook, ntfy and Gotify. Events: `movie_added`, `series_added`, `error`,
+- Discord, Slack, generic JSON webhook, ntfy and Gotify (Telegram, Pushover, Pushbullet and email added later, see above). Events: `movie_added`, `series_added`, `error`,
   `token_expired` (sent once when all Plex tokens turn invalid). Delivery failures are logged only.
 
 ### Web UI, HTTPS and authentication

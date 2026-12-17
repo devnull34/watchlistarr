@@ -64,6 +64,13 @@ private[configuration] object Keys {
     val routingDefault      = "routing.default"
     val users               = "users"
     val enabled             = "enabled"
+
+    /** Every instance setting, used to detect whether an instance changed between two configurations. */
+    val all: List[String] = List(
+      baseUrl, apiKey, name, qualityProfile, rootFolder, bypassIgnored, seasonMonitoring, tags, animeRootFolder,
+      animeQualityProfile, availability, skipUnreleased, routingGenres, routingSources, routingUsers, routingDefault,
+      users, enabled
+    )
   }
 
   /** Upper bound when scanning `<list>.<index>.*` keys. */
@@ -81,6 +88,32 @@ private[configuration] object Keys {
   val notificationsOnSeriesAdded  = "notifications.onSeriesAdded"
   val notificationsOnError        = "notifications.onError"
   val notificationsOnTokenExpired = "notifications.onTokenExpired"
+  val notificationsNtfyToken      = "notifications.ntfyToken"
+  val notificationsNtfyUsername   = "notifications.ntfyUsername"
+  val notificationsNtfyPassword   = "notifications.ntfyPassword"
+
+  val telegramBotToken            = "notifications.telegram.botToken"
+  val telegramChatId              = "notifications.telegram.chatId"
+  val telegramDisableNotification = "notifications.telegram.disableNotification"
+
+  val pushoverAppToken = "notifications.pushover.appToken"
+  val pushoverUserKey  = "notifications.pushover.userKey"
+  val pushoverPriority = "notifications.pushover.priority"
+  val pushoverSound    = "notifications.pushover.sound"
+  val pushoverDevice   = "notifications.pushover.device"
+
+  val pushbulletAccessToken = "notifications.pushbullet.accessToken"
+  val pushbulletChannelTag  = "notifications.pushbullet.channelTag"
+  val pushbulletDeviceIden  = "notifications.pushbullet.deviceIden"
+
+  val emailHost     = "notifications.email.host"
+  val emailPort     = "notifications.email.port"
+  val emailTls      = "notifications.email.tls"
+  val emailStarttls = "notifications.email.starttls"
+  val emailUsername = "notifications.email.username"
+  val emailPassword = "notifications.email.password"
+  val emailFrom     = "notifications.email.from"
+  val emailTo       = "notifications.email.to"
 
   val webuiEnabled             = "webui.enabled"
   val webuiHttpEnabled         = "webui.httpEnabled"
@@ -89,6 +122,7 @@ private[configuration] object Keys {
   val webuiHttpsPort           = "webui.httpsPort"
   val webuiTlsKeystorePath     = "webui.tlsKeystorePath"
   val webuiTlsKeystorePassword = "webui.tlsKeystorePassword"
+  val webuiTlsHostnames        = "webui.tlsHostnames"
 
   val logLevel  = "log.level"
   val logFormat = "log.format"
